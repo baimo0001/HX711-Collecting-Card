@@ -84,7 +84,8 @@ jobs:
           test "$(uname -m)" = x86_64
           ditto -x -k archives/HX711-Host-*-macOS-universal.zip "$RUNNER_TEMP/hx711"
           bundle="$RUNNER_TEMP/hx711/HX711-Host.app"
-          lipo -verify_arch x86_64 arm64 "$bundle/Contents/MacOS/HX711-Host"
+          architectures="$(lipo -archs "$bundle/Contents/MacOS/HX711-Host")"
+          [[ " $architectures " == *" x86_64 "* && " $architectures " == *" arm64 "* ]]
           codesign --verify --deep --strict "$bundle"
           "$bundle/Contents/MacOS/HX711-Host" --smoke-test "$RUNNER_TEMP/hx711-intel.json"
           cat "$RUNNER_TEMP/hx711-intel.json"
