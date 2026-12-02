@@ -1,0 +1,33 @@
+name: Publish reviewed HX711 desktop sources
+
+on:
+  push:
+    branches: [baimo0001-patch-1]
+    paths: ['.github/workflows/hx711-source-transfer.yml']
+
+permissions:
+  contents: write
+
+jobs:
+  transfer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: main
+      - name: Commit the verified source package to main
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = 77dbf477da75ec2ab86b5dc4ef1b6bc238880c8f
+          git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          archive="$RUNNER_TEMP/hx711-source.zip"
+          git show "$GITHUB_SHA:hx711-source.zip" > "$archive"
+          echo "0a6f87c4c700bcb02dda8927c37a10502d2526dcfcae3bfe09580ab1d4588ea2  $archive" | sha256sum -c -
+          unzip -q -o "$archive"
+          git add -- README.md desktop docs/serial-protocol.md examples/serial-protocol
+          git diff --cached --check
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'Add HX711 desktop host, serial protocol, and Arduino and STM32 examples'
+          git push origin HEAD:refs/heads/main
