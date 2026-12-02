@@ -1,0 +1,259 @@
+from datetime import datetime, timezone
+from decimal import Decimal
+from pathlib import Path
+from queue import Empty, Queue
+from tempfile import TemporaryDirectory
+from unittest import TestCase, mock, skipUnless
+import codecs
+import csv
+import os
+import time
+
+from hx711_host.acquisition import Acquisition, Connection, DeviceTimeline
+from hx711_host.kalman import DEFAULT_SETTINGS, KalmanBank, KalmanSettings
+from hx711_host.protocol import HEADER, UINT32_MAX, LineFramer, Marker, Notice, Sample, parse_line
+from hx711_host.recording import CSV_COLUMNS, Measurement, Recording
+from hx711_host.streams import SerialStream
+
+
+def wait_for(predicate, seconds=3):
+    deadline = time.monotonic() + seconds
+    while not predicate():
+        if time.monotonic() >= deadline:
+            raise AssertionError("Timed out waiting for acquisition")
+        time.sleep(0.005)
+
+
+def read_csv(file_path):
+    with file_path.open(encoding="utf-8-sig", newline="") as file:
+        reader = csv.DictReader(file)
+        return reader.fieldnames, list(reader)
+
+
+class ProtocolTests(TestCase):
+    def test_every_split_of_crlf_lf_and_uncalibrated_samples(self):
+        wire = f"midrow\r\n{HEADER}\r\n# SD_INIT_FAILED\r\n\n201,-12,-8,\r\n301,-4,0,0.000\n"
+        data = wire.encode()
+        expected = [
+            Marker.HEADER, Notice("SD_INIT_FAILED"), Sample(201, -12, -8, None),
+            Sample(301, -4, 0, Decimal("0.000")),
+        ]
+        for index in range(len(data) + 1):
+            with self.subTest(index=index):
+                parser = LineFramer()
+                self.assertEqual(parser.feed(data[:index]) + parser.feed(data[index:]), expected)
+        parser = LineFramer()
+        self.assertEqual([frame for byte in data for frame in parser.feed(bytes([byte]))], expected)
+
+    def test_bounds_and_invalid_rows(self):
+        self.assertEqual(parse_line(b"4294967295,-2147483648,2147483647,999999999.99999999999999999999"),
+                         Sample(UINT32_MAX, -2147483648, 2147483647, Decimal("999999999.99999999999999999999")))
+        for data in (b"-1,1,1,", b"4294967296,1,1,", b"0,-2147483649,1,",
+                     b"0,1,2147483648,", b"0,1,1,nan", b"0,1,1,inf", b"0,1,1,1e9",
+                     b"0,1,1,-1000000000", b"0,1,1,+1", b"0,1,1, 1", b"0,1,1",
+                     b"0,1,1,,", b"1,2,3,\xff", b"\x00", b"1,2,3,\r\r"):
+            with self.subTest(data=data):
+                self.assertIs(parse_line(data), Marker.INVALID)
+
+    def test_overflow_and_recovery(self):
+        parser = LineFramer()
+        self.assertEqual(parser.feed(b"5,1,1,\n"), [])  # Initial partial timestamp can look valid.
+        self.assertEqual(parser.feed(b"x" * 127), [])
+        self.assertEqual(parser.feed(b"x" * 10000), [Marker.INVALID])
+        self.assertEqual(parser.feed(b"bad tail\n2,0,0,\n"), [Sample(2, 0, 0, None)])
+        self.assertEqual(parser.feed(b"#" + b"x" * 127 + b"\n"), [Notice("x" * 127)])
+        self.assertEqual(parser.feed(b"#" + b"x" * 128 + b"\n"), [Marker.INVALID])
+
+
+class TimelineTests(TestCase):
+    def test_rollover_duplicate_and_restart(self):
+        clock = DeviceTimeline()
+        self.assertEqual(clock.advance(UINT32_MAX - 7, 1), 0)
+        self.assertEqual(clock.advance(4, 1.02), 12)
+        self.assertEqual(clock.advance(4, 1.03), 0)
+        self.assertEqual(clock.segment, 1)
+        clock.advance(900, 1.4)
+        self.assertEqual(clock.advance(10, 1.5), 100)
+        self.assertEqual(clock.segment, 2)
+        self.assertEqual(clock.plot_ms, 1008)
+
+    def test_header_marks_a_restart_even_if_time_increases(self):
+        clock = DeviceTimeline()
+        clock.restart_pending = True
+        clock.advance(2000, 1)
+        self.assertEqual(clock.segment, 1)
+        clock.restart_pending = True
+        self.assertEqual(clock.advance(5000, 1.5), 500)
+        self.assertEqual(clock.segment, 2)
+
+
+class KalmanTests(TestCase):
+    def test_scalar_math_and_independent_channels(self):
+        bank = KalmanBank(DEFAULT_SETTINGS)
+        self.assertEqual(bank.update(Sample(0, -100, 0, Decimal("5.5")), 0), (-100, 0, 5.5))
+        raw, net, force = bank.update(Sample(100, 100, 100, Decimal("-4.5")), 100)
+        gain = 1.02 / 2.02
+        self.assertAlmostEqual(raw, -100 + gain * 200)
+        self.assertAlmostEqual(net, gain * 100)
+        self.assertAlmostEqual(force, 5.5 - gain * 10)
+
+    def test_missing_force_resets_only_force(self):
+        bank = KalmanBank(DEFAULT_SETTINGS)
+        bank.update(Sample(0, 100, 10, Decimal("5.5")), 0)
+        self.assertIsNone(bank.update(Sample(100, 100, 10, None), 100)[2])
+        self.assertEqual(bank.update(Sample(200, 100, 10, Decimal("-2")), 100), (100, 10, -2))
+
+    def test_parameter_validation_and_adjustment(self):
+        for settings in ({"q": 0}, {"q": -1}, {"r": float("inf")}, {"p0": float("nan")}, {"p0": -1}, {"r": 1e7}):
+            with self.subTest(settings=settings), self.assertRaises(ValueError):
+                KalmanSettings(**settings)
+        for dt in (12, 100, 1000):
+            slow = KalmanBank(KalmanSettings(q=0.01, p0=0))
+            fast = KalmanBank(KalmanSettings(q=0.04, p0=0))
+            for bank in (slow, fast):
+                bank.update(Sample(0, 0, 0, None), 0)
+            self.assertGreater(fast.update(Sample(dt, 100, 100, None), dt)[0],
+                               slow.update(Sample(dt, 100, 100, None), dt)[0])
+
+
+class RecordTests(TestCase):
+    def setUp(self):
+        self.recording = Recording()
+        self.addCleanup(self.recording.close)
+        self.folder = TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.target = Path(self.folder.name) / "记录.csv"
+        self.time = datetime(2026, 12, 2, 2, 3, 4, 567000, timezone.utc)
+
+    def test_column_order_bom_missing_values_and_filter_configuration(self):
+        self.recording.append(Measurement(Sample(42, -12, 3, None), 0, 1, None), self.time, "serial", None)
+        row = Measurement(Sample(62, -17, -2, Decimal("-1.200")), 20, 2, (-15, -1.2, -1.75))
+        self.recording.append(row, self.time, "serial", DEFAULT_SETTINGS)
+        self.recording.export(self.target)
+        self.assertTrue(self.target.read_bytes().startswith(codecs.BOM_UTF8))
+        fields, rows = read_csv(self.target)
+        self.assertEqual(tuple(fields), CSV_COLUMNS)
+        self.assertEqual(list(rows[0].values()), ["42", "-12", "3", "", "2026-12-02T02:03:04.567Z",
+                                                 "1", "serial", "", "", "", "", "", ""])
+        self.assertEqual(list(rows[1].values()), ["62", "-17", "-2", "-1.200", "2026-12-02T02:03:04.567Z",
+                                                 "2", "serial", "-15", "-1.2", "-1.75", "0.02", "1.0", "1.0"])
+
+    def test_failed_save_keeps_existing_file_and_can_retry(self):
+        self.target.write_bytes(b"existing")
+        with mock.patch("hx711_host.recording.os.replace", side_effect=PermissionError("locked")):
+            with self.assertRaises(PermissionError):
+                self.recording.export(self.target)
+        self.assertEqual(self.target.read_bytes(), b"existing")
+        self.assertEqual(list(Path(self.folder.name).iterdir()), [self.target])
+        self.recording.export(self.target)
+        self.assertTrue(self.target.read_bytes().startswith(codecs.BOM_UTF8))
+
+    def test_partial_disk_write_does_not_export_partial_row(self):
+        row = Measurement(Sample(0, 20, 0, None), 0, 1, None)
+        self.recording.append(row, self.time, "serial", None)
+        real_file = self.recording._file
+        wrapped = mock.Mock(wraps=real_file)
+        wrapped.write.side_effect = lambda data: real_file.write(data[:7])
+        with mock.patch.object(self.recording, "_file", wrapped), self.assertRaises(OSError):
+            self.recording.append(row, self.time, "serial", None)
+        self.recording.export(self.target)
+        self.assertEqual(len(read_csv(self.target)[1]), 1)
+
+
+class ControlledStream:
+    def __init__(self):
+        self.queue = Queue()
+
+    def read_chunk(self):
+        try:
+            entry = self.queue.get(timeout=0.01)
+        except Empty:
+            return b""
+        if isinstance(entry, Exception):
+            raise entry
+        return entry
+
+    def close(self):
+        pass
+
+
+class AcquisitionTests(TestCase):
+    def setUp(self):
+        self.acquisition = Acquisition()
+        self.addCleanup(self.acquisition.close)
+        self.stream = ControlledStream()
+        self.acquisition.connect("serial", lambda: self.stream)
+        wait_for(lambda: self.acquisition.snapshot().connection is Connection.LIVE)
+
+    def test_record_boundaries_restart_corruption_and_disconnect(self):
+        status = self.acquisition.snapshot
+        self.stream.queue.put(b"junk tail\n700,10,1,\n")
+        wait_for(lambda: status().latest is not None)
+        self.assertEqual(status(drain_plot=True).pending[0].sample.elapsed_ms, 700)
+        self.acquisition.start_recording()
+        self.acquisition.set_filter(DEFAULT_SETTINGS)
+        self.stream.queue.put(f"800,20,11,2.100\r\ncorrupt\n{HEADER}\r\n".encode())
+        self.stream.queue.put(b"200,30,21,3.100\n")
+        wait_for(lambda: status().recorded == 2)
+        self.assertEqual(status().rejected, 1)
+        self.assertEqual(status().latest.filtered[2], 3.1)
+        self.stream.queue.put(OSError("unplugged"))
+        wait_for(lambda: status().connection is Connection.IDLE)
+        self.assertFalse(status().recording)
+        self.assertIn("unplugged", status().connection_error)
+        with TemporaryDirectory() as directory:
+            file_path = Path(directory) / "data.csv"
+            self.acquisition.export_last(file_path)
+            _, rows = read_csv(file_path)
+            self.assertEqual([row["elapsed_ms"] for row in rows], ["800", "200"])
+            self.assertEqual([row["segment"] for row in rows], ["1", "2"])
+            self.assertFalse(status().unsaved)
+
+    def test_live_stream_keeps_working_after_stop_and_all_rows_are_preserved(self):
+        status = self.acquisition.snapshot
+        self.acquisition.start_recording()
+        self.stream.queue.put(b"\n")
+        for start in range(0, 4000, 100):
+            self.stream.queue.put("".join(f"{i},1,2,\n" for i in range(start, start + 100)).encode())
+        wait_for(lambda: status().recorded == 4000)
+        self.acquisition.stop_recording()
+        self.stream.queue.put(b"4200,1,2,\n")
+        wait_for(lambda: status().latest.sample.elapsed_ms == 4200)
+        self.assertEqual(len(status(drain_plot=True).pending), 4001)
+        with TemporaryDirectory() as directory:
+            file_path = Path(directory) / "data.csv"
+            self.acquisition.export_last(file_path)
+            _, rows = read_csv(file_path)
+        self.assertEqual([int(row["elapsed_ms"]) for row in rows], list(range(4000)))
+
+    def test_cancel_and_reconnect(self):
+        self.acquisition.disconnect()
+        wait_for(lambda: self.acquisition.snapshot().connection is Connection.IDLE)
+        self.acquisition.connect("serial", lambda: self.stream)
+        wait_for(lambda: self.acquisition.snapshot().connection is Connection.LIVE)
+        self.stream.queue.put(b"\n25,1,1,\n")
+        wait_for(lambda: self.acquisition.snapshot().latest is not None)
+        self.assertEqual(self.acquisition.snapshot().latest.segment, 1)
+
+
+@skipUnless(hasattr(os, "openpty"), "host does not provide a POSIX pseudoterminal")
+class SerialTests(TestCase):
+    def test_real_pyserial_reads_a_virtual_device(self):
+        master, slave = os.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        acquisition = Acquisition()
+        self.addCleanup(acquisition.close)
+        device = os.ttyname(slave)
+        acquisition.connect("serial", lambda: SerialStream(device, 115200))
+        wait_for(lambda: acquisition.snapshot().connection is not Connection.OPENING)
+        state = acquisition.snapshot()
+        self.assertIs(state.connection, Connection.LIVE, state.connection_error)
+        os.write(master, f"\r\n{HEADER}\r\n400,12345,23,0.43\r".encode())
+        os.write(master, b"\n405,12344,22,\n")
+        wait_for(lambda: acquisition.snapshot().latest is not None
+                 and acquisition.snapshot().latest.sample.elapsed_ms == 405)
+        samples = acquisition.snapshot(drain_plot=True).pending
+        self.assertEqual([m.sample.force_n for m in samples], [Decimal("0.43"), None])
+        acquisition.disconnect()
+        wait_for(lambda: acquisition.snapshot().connection is Connection.IDLE)

@@ -1,0 +1,241 @@
+# SPDX-License-Identifier: MIT
+"""Own acquisition and recording independently of the desktop event loop."""
+
+from collections import deque
+from contextlib import closing
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from enum import Enum, auto
+import logging
+from pathlib import Path
+from threading import Event, Lock, Thread
+import time
+from typing import Callable
+
+from .kalman import KalmanBank, KalmanSettings
+from .protocol import LineFramer, Marker, Notice, Sample, UINT32_MAX
+from .recording import Measurement, Recording
+from .streams import ByteStream
+
+_WRAP_WINDOW_MS = 60_000
+
+
+class DeviceTimeline:
+    def __init__(self):
+        self.previous_ms: int | None = None
+        self.previous_receipt = 0.0
+        self.plot_ms = 0
+        self.segment = 1
+        self.restart_pending = False
+
+    def advance(self, elapsed_ms: int, received: float) -> int:
+        delta = 0
+        if self.previous_ms is not None:
+            delta = elapsed_ms - self.previous_ms
+            wraps = self.previous_ms >= UINT32_MAX - _WRAP_WINDOW_MS and elapsed_ms <= _WRAP_WINDOW_MS
+            if self.restart_pending or (delta < 0 and not wraps):
+                self.segment += 1
+                delta = max(1, round((received - self.previous_receipt) * 1000))
+            elif delta < 0:
+                delta += UINT32_MAX + 1
+        self.restart_pending = False
+        self.previous_ms = elapsed_ms
+        self.previous_receipt = received
+        self.plot_ms += delta
+        return delta
+
+
+class Connection(Enum):
+    IDLE = auto()
+    OPENING = auto()
+    LIVE = auto()
+    CLOSING = auto()
+
+
+@dataclass(frozen=True, slots=True)
+class Snapshot:
+    connection: Connection
+    connection_id: int
+    source: str
+    notice: str
+    connection_error: str
+    record_error: str
+    rejected: int
+    latest: Measurement | None
+    last_received: float | None
+    pending: tuple[Measurement, ...]
+    recording: bool
+    recorded: int
+    unsaved: bool
+
+
+class Acquisition:
+    def __init__(self):
+        self._lock = Lock()
+        self._connection = Connection.IDLE
+        self._connection_id = 0
+        self._source = ""
+        self._notice = ""
+        self._connection_error = ""
+        self._record_error = ""
+        self._rejected = 0
+        self._latest = None
+        self._last_received = None
+        self._pending = deque(maxlen=24_000)
+        self._stop = Event()
+        self._timeline = DeviceTimeline()
+        self._filter = None
+        self._record = None
+        self._recording = False
+        self._exporting = False
+        self._saved = False
+
+    def snapshot(self, *, drain_plot: bool = False) -> Snapshot:
+        with self._lock:
+            count = self._record.count if self._record is not None else 0
+            snapshot = Snapshot(
+                self._connection, self._connection_id, self._source, self._notice,
+                self._connection_error, self._record_error, self._rejected, self._latest,
+                self._last_received, tuple(self._pending) if drain_plot else (), self._recording, count,
+                count > 0 and not self._saved,
+            )
+            if drain_plot:
+                self._pending.clear()
+            return snapshot
+
+    def set_filter(self, settings: KalmanSettings | None):
+        with self._lock:
+            self._filter = KalmanBank(settings) if settings is not None else None
+
+    def connect(self, source: str, opener: Callable[[], ByteStream]):
+        with self._lock:
+            if self._connection is not Connection.IDLE:
+                raise RuntimeError("请等待当前连接关闭")
+            self._source = source
+            self._connection_id += 1
+            self._connection = Connection.OPENING
+            self._notice = self._connection_error = ""
+            self._rejected = 0
+            self._latest = self._last_received = None
+            self._pending.clear()
+            self._timeline = DeviceTimeline()
+            self._reset_filter()
+            self._stop = Event()
+            worker = Thread(target=self._receive, args=(opener,), daemon=True)
+            try:
+                worker.start()
+            except RuntimeError:
+                self._connection = Connection.IDLE
+                raise
+
+    def disconnect(self):
+        with self._lock:
+            if self._connection is not Connection.IDLE:
+                self._connection = Connection.CLOSING
+                self._recording = False
+                self._stop.set()
+
+    def _reset_filter(self):
+        if self._filter is not None:
+            self._filter = KalmanBank(self._filter.settings)
+
+    def _receive(self, opener: Callable[[], ByteStream]):
+        framer = LineFramer()
+        failure = ""
+        try:
+            with closing(opener()) as stream:
+                with self._lock:
+                    if self._stop.is_set():
+                        return
+                    self._connection = Connection.LIVE
+                while not self._stop.is_set():
+                    frames = framer.feed(stream.read_chunk())
+                    if frames:
+                        with self._lock:
+                            if not self._stop.is_set():
+                                for frame in frames:
+                                    self._handle(frame)
+        except (OSError, ValueError) as error:
+            failure = str(error) or type(error).__name__
+        except Exception as error:
+            logging.exception("Unexpected acquisition error")
+            failure = str(error) or type(error).__name__
+        finally:
+            with self._lock:
+                self._recording = False
+                if not self._stop.is_set():
+                    self._connection_error = failure
+                self._connection = Connection.IDLE
+
+    def _handle(self, frame):
+        if frame is Marker.INVALID:
+            self._rejected += 1
+            return
+        if frame is Marker.HEADER:
+            self._timeline.restart_pending = True
+            self._notice = ""
+            return
+        if isinstance(frame, Notice):
+            self._notice = frame.text
+            return
+
+        sample: Sample = frame
+        received = time.monotonic()
+        segment_before = self._timeline.segment
+        delta = self._timeline.advance(sample.elapsed_ms, received)
+        if self._timeline.segment != segment_before:
+            self._reset_filter()
+
+        settings = self._filter.settings if self._filter is not None else None
+        filtered = self._filter.update(sample, delta) if self._filter is not None else None
+        measurement = Measurement(sample, self._timeline.plot_ms, self._timeline.segment, filtered)
+        self._latest = measurement
+        self._last_received = received
+        self._pending.append(measurement)
+        if self._recording:
+            try:
+                self._record.append(measurement, datetime.now(timezone.utc), self._source, settings)
+            except OSError as error:
+                self._recording = False
+                self._record_error = str(error) or type(error).__name__
+
+    def start_recording(self):
+        with self._lock:
+            if self._connection is not Connection.LIVE:
+                raise RuntimeError("请先连接串口或启动模拟数据")
+            if self._recording or self._exporting:
+                raise RuntimeError("已有记录或导出正在进行")
+            previous = self._record
+            self._record = Recording()
+            if previous is not None:
+                previous.close()
+            self._recording = True
+            self._record_error = ""
+            self._saved = False
+
+    def stop_recording(self):
+        with self._lock:
+            self._recording = False
+
+    def export_last(self, path: Path):
+        with self._lock:
+            record = self._record
+            if self._recording or self._exporting or record is None or not record.count:
+                raise RuntimeError("请先结束含有采样数据的记录")
+            self._exporting = True
+        try:
+            record.export(path)
+            with self._lock:
+                self._saved = True
+        finally:
+            with self._lock:
+                self._exporting = False
+
+    def close(self):
+        self.disconnect()
+        with self._lock:
+            if self._exporting:
+                raise RuntimeError("正在导出，请等待完成")
+            if self._record is not None:
+                self._record.close()
+                self._record = None

@@ -1,0 +1,52 @@
+# HX711 采集卡上位机源码
+
+界面使用 Python 的 Tkinter，串口使用 pySerial。日常使用见 [项目首页教程](../README.md#上位机快速上手)，设备接入见 [串口协议](../docs/serial-protocol.md)。
+
+## 直接运行源码
+
+安装 [Python 3.13](https://www.python.org/downloads/)。Windows 安装 Python 时保留 Tcl/Tk 选项。Mac 可使用 python.org 的 universal2 安装包，其中已带 Tcl/Tk。
+
+在 GitHub 仓库主页点「Code → Download ZIP」并解压。下面的命令从解压后的仓库根目录开始运行。
+
+Windows PowerShell
+
+```powershell
+cd desktop
+py -3.13 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m hx711_host
+```
+
+macOS 终端
+
+```bash
+cd desktop
+python3.13 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python -m hx711_host
+```
+
+在启动命令末尾加 `--demo` 即可直接进入模拟数据模式。
+
+## 本地测试与打包
+
+从 `desktop` 目录运行下列命令。将 `python` 替换为前一节对应的虚拟环境 Python 路径。
+
+```text
+python -m pip install -r requirements-build.txt
+python -m unittest discover -s tests -v
+python -m hx711_host --smoke-test gui-test.json
+python build_app.py
+```
+
+打包程序会启动实际构建的应用，验证三个参数说明、实时曲线、记录按钮和 CSV 导出。运行成功后，ZIP 位于 `dist`。请用 Windows x64 Python 构建 Windows 包，用 python.org 的 macOS universal2 Python 构建原生支持两种 Mac 处理器的应用。GitHub Actions 在 Windows、Apple Silicon 和 Intel Mac 运行自动化检查。USB 实板和驱动仍按 [整板验收步骤](../docs/使用说明.md#整板验收) 操作。
+
+主要模块
+
+- `protocol.py` 识别串口字节流、分行和校验数据。
+- `acquisition.py` 管理串口、时间轴、记录状态和采集线程。
+- `kalman.py` 对各通道独立做可选滤波。
+- `recording.py` 暂存完整记录，安全写入导出文件。
+- `app.py` 和 `widgets.py` 提供界面、实时绘图和参数说明。
+
+上位机源代码的许可证见 [MIT](../LICENSES/MIT.txt)，发布包包含配套运行库的许可证。
