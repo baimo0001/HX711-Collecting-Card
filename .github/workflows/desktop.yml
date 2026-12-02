@@ -1,0 +1,126 @@
+name: HX711 desktop
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'desktop/**'
+      - '.github/workflows/desktop.yml'
+  pull_request:
+    paths:
+      - 'desktop/**'
+      - '.github/workflows/desktop.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and test on ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS Apple Silicon
+            os: macos-15
+            package: macOS-universal
+          - name: Windows x64
+            os: windows-2022
+            package: Windows-x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Set up Windows Python
+        if: runner.os == 'Windows'
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+          architecture: x64
+      - name: Set up macOS universal2 Python
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          pkg="$RUNNER_TEMP/python.pkg"
+          curl -fsSL --retry 3 https://www.python.org/ftp/python/3.13.17/python-3.13.17-macos11.pkg -o "$pkg"
+          echo "3053592af66128269efab37fe7851a4894920b27c442aeec99ce4d34d17c07e3  $pkg" | shasum -a 256 -c -
+          sudo installer -pkg "$pkg" -target /
+          echo "/Library/Frameworks/Python.framework/Versions/3.13/bin" >> "$GITHUB_PATH"
+      - name: Install and test
+        working-directory: desktop
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == "macOS" ]]; then
+            python_cmd=python3.13
+          else
+            python_cmd=python
+          fi
+          "$python_cmd" -m pip install -r requirements-build.txt
+          "$python_cmd" -m unittest discover -s tests -v
+          "$python_cmd" build_app.py
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: hx711-release-${{ matrix.package }}
+          path: desktop/dist/HX711-Host-*-${{ matrix.package }}.zip
+          if-no-files-found: error
+          compression-level: 0
+
+  intel:
+    name: Verify bundled app on Intel Mac
+    needs: build
+    runs-on: macos-15-intel
+    timeout-minutes: 8
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: hx711-release-macOS-universal
+          path: archives
+      - name: Test Intel package
+        shell: bash
+        run: |
+          test "$(uname -m)" = x86_64
+          ditto -x -k archives/HX711-Host-*-macOS-universal.zip "$RUNNER_TEMP/hx711"
+          bundle="$RUNNER_TEMP/hx711/HX711-Host.app"
+          lipo -verify_arch x86_64 arm64 "$bundle/Contents/MacOS/HX711-Host"
+          codesign --verify --deep --strict "$bundle"
+          "$bundle/Contents/MacOS/HX711-Host" --smoke-test "$RUNNER_TEMP/hx711-intel.json"
+          cat "$RUNNER_TEMP/hx711-intel.json"
+          grep -q '"architecture": "x86_64"' "$RUNNER_TEMP/hx711-intel.json"
+
+  publish:
+    name: Publish verified release
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: [build, intel]
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          pattern: hx711-release-*
+          path: packages
+          merge-multiple: true
+      - name: Publish ZIPs for this version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          version=$(cd desktop && python3 -c 'from hx711_host import __version__; print(__version__)')
+          tag="host-v$version"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release $tag already exists."
+            exit 0
+          fi
+          mac="HX711-Host-$version-macOS-universal.zip"
+          windows="HX711-Host-$version-Windows-x64.zip"
+          (cd packages && sha256sum "$mac" "$windows" > SHA256SUMS.txt)
+          gh release create "$tag" "packages/$mac" "packages/$windows" packages/SHA256SUMS.txt \
+            --target "$GITHUB_SHA" --title "HX711 上位机 $version" \
+            --notes '使用方法见仓库首页。macOS 通用包支持 Intel 和 Apple Silicon，Windows 包适用于 x64。'
