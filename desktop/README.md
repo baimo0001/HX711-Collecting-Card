@@ -26,8 +26,6 @@ python3.13 -m venv .venv
 .venv/bin/python -m hx711_host
 ```
 
-在启动命令末尾加 `--demo` 即可直接进入模拟数据模式。
-
 ## 本地测试与打包
 
 从 `desktop` 目录运行下列命令。将 `python` 替换为前一节对应的虚拟环境 Python 路径。
