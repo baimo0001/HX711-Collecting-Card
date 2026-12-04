@@ -5,21 +5,15 @@ from collections import deque
 from math import ceil, floor, log10
 import tkinter as tk
 
+from . import theme
 from .recording import Measurement
-
-PLOT_BG = "#151C27"
-PLOT_BORDER = "#384353"
-PLOT_GRID = "#2B384B"
-PLOT_MINOR = "#1D2735"
-PLOT_TEXT = "#A8B5C8"
-RAW_COLOR = "#83B6FF"
-FILTER_COLOR = "#EDBD79"
 
 CHANNELS = (
     ("原始计数", "counts", "raw_counts"),
     ("去皮计数", "counts", "net_counts"),
-    ("力值", "N", "force_n"),
+    ("推力", "N", "force_n"),
 )
+THRUST_CHANNEL = 2
 
 
 class Tooltip:
@@ -30,25 +24,27 @@ class Tooltip:
         self.window = None
         widget.bind("<Enter>", self.schedule, add="+")
         widget.bind("<Leave>", self.hide, add="+")
-        widget.bind("<FocusIn>", self.schedule, add="+")
+        widget.bind("<FocusIn>", lambda _event: self.show(), add="+")
         widget.bind("<FocusOut>", self.hide, add="+")
         widget.bind("<Escape>", self.hide, add="+")
         widget.bind("<Destroy>", self.hide, add="+")
 
     def schedule(self, _event=None):
-        self.hide()
-        self._timer = self.widget.after(325, self.show)
+        if self._timer is None and self.window is None:
+            self._timer = self.widget.after(325, self.show)
 
     def show(self):
+        if self.window is not None:
+            return
         self.hide()
         root = self.widget.winfo_toplevel()
         window = self.window = tk.Toplevel(root)
         window.withdraw()
         window.overrideredirect(True)
         tk.Label(
-            window, text=self.text, background="#282F3B", foreground="#E1E8F2",
-            justify="left", wraplength=280, padx=12, pady=8, font="TkDefaultFont",
-            highlightthickness=1, highlightbackground=PLOT_BORDER,
+            window, text=self.text, background=theme.CONTROL, foreground=theme.TEXT,
+            justify="left", wraplength=280, padx=12, pady=8, font=theme.BODY_FONT,
+            highlightthickness=1, highlightbackground=theme.BORDER,
         ).pack()
         window.update_idletasks()
         x = self.widget.winfo_rootx() + self.widget.winfo_width() + 6
@@ -79,12 +75,13 @@ def _y_bounds(low: float, high: float):
 
 class LivePlot(tk.Canvas):
     def __init__(self, master):
-        super().__init__(master, background=PLOT_BG, highlightthickness=1, highlightbackground=PLOT_BORDER,
+        super().__init__(master, background=theme.PLOT, highlightthickness=1, highlightbackground=theme.BORDER,
                          height=330, width=570)
         self._history = deque(maxlen=24_000)
         self._channel = 1
         self._seconds = 30
         self._filter_visible = False
+        self._empty_message = ""
         self._dirty = True
         self.bind("<Configure>", self._resize)
 
@@ -93,23 +90,23 @@ class LivePlot(tk.Canvas):
 
     def update_series(
         self, pending: tuple[Measurement, ...], channel: int, seconds: int, filter_visible: bool,
-        *, clear: bool = False,
+        *, empty_message: str, clear: bool = False,
     ):
         if clear:
             self._history.clear()
         self._history.extend(pending)
-        options = channel, seconds, filter_visible
-        if clear or pending or options != (self._channel, self._seconds, self._filter_visible):
+        options = channel, seconds, filter_visible, empty_message
+        if clear or pending or options != (self._channel, self._seconds, self._filter_visible, self._empty_message):
             self._dirty = True
-        self._channel, self._seconds, self._filter_visible = options
+        self._channel, self._seconds, self._filter_visible, self._empty_message = options
         if self._dirty:
             self._draw()
 
     def _draw(self):
         self._dirty = False
         self.delete("all")
-        left, top = 78, 35
-        right, bottom = self.winfo_width() - 19, self.winfo_height() - 43
+        left, top = 74, 38
+        right, bottom = self.winfo_width() - 22, self.winfo_height() - 48
         if bottom <= top or right <= left:
             return
         name, unit, key = CHANNELS[self._channel]
@@ -131,6 +128,8 @@ class LivePlot(tk.Canvas):
         low, high = (min(values), max(values)) if values else (-default_half_range, default_half_range)
         if low == high == 0:
             low, high = -default_half_range, default_half_range
+        elif self._channel == THRUST_CHANNEL:
+            low, high = min(0.0, low), max(0.0, high)
         y_min, y_max, step = _y_bounds(low, high)
 
         def x_position(seconds):
@@ -139,37 +138,37 @@ class LivePlot(tk.Canvas):
         def y_position(value):
             return bottom - (value - y_min) * (bottom - top) / (y_max - y_min)
 
-        self.create_text(14, 16, text=f"{name}  /  {unit}", fill=PLOT_TEXT, anchor="w")
-        for index in range(round((y_max - y_min) / step) * 3 + 1):
-            value = y_min + index * step / 3
+        self.create_text(14, 17, text=f"{name} ({unit})", fill=theme.AXIS_TEXT, anchor="w",
+                         font=theme.AXIS_FONT, tags="axis_title")
+        for index in range(round((y_max - y_min) / step) + 1):
+            value = y_min + index * step
             y = y_position(value)
-            major = index % 3 == 0
-            self.create_line(left, y, right, y, fill=PLOT_GRID if major else PLOT_MINOR)
-            if major:
-                label = "0" if abs(value) < step * 1e-6 else f"{value:.5g}"
-                self.create_text(left - 8, y, text=label, fill=PLOT_TEXT, anchor="e")
+            zero = abs(value) < step * 1e-6
+            self.create_line(left, y, right, y, fill=theme.ZERO_LINE if zero else theme.GRID,
+                             width=1.5 if zero else 1)
+            label = "0" if zero else f"{value:.5g}"
+            self.create_text(left - 9, y, text=label, fill=theme.AXIS_TEXT, anchor="e", font=theme.AXIS_FONT)
 
-        x_step = self._seconds / 20
+        x_step = self._seconds / 5
         first_tick = ceil(start_second / x_step)
-        for tick in range(first_tick, first_tick + 21):
+        for tick in range(first_tick, first_tick + 6):
             value = tick * x_step
             if value > end_second:
                 break
             x = x_position(value)
-            major = tick % 4 == 0
-            self.create_line(x, top, x, bottom, fill=PLOT_GRID if major else PLOT_MINOR)
-            if major:
-                self.create_text(x, bottom + 9, text=f"{value:g}", fill=PLOT_TEXT, anchor="n")
-        self.create_text(right, bottom + 31, text="时间 (s)", fill=PLOT_TEXT, anchor="e")
+            self.create_line(x, top, x, bottom, fill=theme.GRID)
+            self.create_text(x, bottom + 8, text=f"{value:g}", fill=theme.AXIS_TEXT, anchor="n", font=theme.AXIS_FONT)
+        self.create_text(right, bottom + 33, text="时间 (s)", fill=theme.AXIS_TEXT, anchor="e", font=theme.AXIS_FONT)
 
         if not values:
-            text = "当前窗口没有标定力值" if window else "连接串口或启动模拟数据后开始绘图"
-            self.create_text((left + right) / 2, (top + bottom) / 2, text=text, fill=PLOT_TEXT)
+            text = "等待设备发送标定后的力值 (N)" if window else self._empty_message
+            self.create_text((left + right) / 2, (top + bottom) / 2, text=text, fill=theme.MUTED,
+                             font=theme.BODY_FONT, tags="empty_message")
             return
 
-        self._draw_trace(window, 1, x_position, y_position, RAW_COLOR, "raw_trace")
+        self._draw_trace(window, 1, x_position, y_position, theme.ACCENT, "raw_trace")
         if self._filter_visible:
-            self._draw_trace(window, 2, x_position, y_position, FILTER_COLOR, "kalman_trace")
+            self._draw_trace(window, 2, x_position, y_position, theme.FILTER, "kalman_trace")
 
     def _draw_trace(self, window, index, x_position, y_position, color, tag):
         coordinates = []
@@ -180,7 +179,7 @@ class LivePlot(tk.Canvas):
                 x, y = coordinates
                 self.create_oval(x - 2, y - 2, x + 2, y + 2, fill=color, outline="", tags=tag)
             elif coordinates:
-                self.create_line(*coordinates, fill=color, width=1.6, tags=tag)
+                self.create_line(*coordinates, fill=color, width=2, tags=tag)
 
         for point in window:
             seconds, segment, value = point[0], point[3], point[index]

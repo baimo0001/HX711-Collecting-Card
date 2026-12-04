@@ -37,14 +37,14 @@ python -m hx711_host --smoke-test gui-test.json
 python build_app.py
 ```
 
-打包程序会启动实际构建的应用，验证三个参数说明、实时曲线、记录按钮和 CSV 导出。运行成功后，ZIP 位于 `dist`。请用 Windows x64 Python 构建 Windows 包，用 python.org 的 macOS universal2 Python 构建原生支持两种 Mac 处理器的应用。GitHub Actions 在 Windows、Apple Silicon 和 Intel Mac 运行自动化检查。USB 实板和驱动仍按 [整板验收步骤](../docs/使用说明.md#整板验收) 操作。
+打包程序会启动实际构建的应用，验证参数说明、实时曲线、记录、总冲和 CSV 导出。运行成功后，ZIP 位于 `dist`。请用 Windows x64 Python 构建 Windows 包，用 python.org 的 macOS universal2 Python 构建原生支持两种 Mac 处理器的应用。GitHub Actions 在 Windows、Apple Silicon 和 Intel Mac 运行自动化检查。USB 实板和驱动仍按 [整板验收步骤](../docs/使用说明.md#整板验收) 操作。
 
 主要模块
 
 - `protocol.py` 识别串口字节流、分行和校验数据。
 - `acquisition.py` 管理串口、时间轴、记录状态和采集线程。
 - `kalman.py` 对各通道独立做可选滤波。
-- `recording.py` 暂存完整记录，安全写入导出文件。
+- `recording.py` 暂存完整记录，按设备时间计算总冲，并写入导出的 CSV 文件。
 - `app.py` 和 `widgets.py` 提供界面、实时绘图和参数说明。
 
 上位机源代码的许可证见 [MIT](../LICENSES/MIT.txt)，发布包包含配套运行库的许可证。

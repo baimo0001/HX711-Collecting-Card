@@ -10,23 +10,12 @@ import time
 import tkinter as tk
 from tkinter import filedialog, font, messagebox, ttk
 
+from . import theme
 from .acquisition import Acquisition, Connection, Snapshot
 from .kalman import DEFAULT_SETTINGS, KalmanSettings
 from .protocol import BAUD_RATE
 from .streams import DemoStream, SerialStream, available_ports
-from .widgets import CHANNELS, FILTER_COLOR, RAW_COLOR, LivePlot, Tooltip
-
-BACKGROUND = "#191E26"
-PANEL = "#222934"
-SURFACE = "#282F3B"
-INPUT = "#1A2029"
-TEXT = "#E1E8F2"
-MUTED = "#A8B5C8"
-DIM = "#8998AD"
-ACCENT = RAW_COLOR
-BLUE = "#3268B9"
-SELECTED = "#2E486C"
-BORDER = "#384353"
+from .widgets import CHANNELS, THRUST_CHANNEL, LivePlot, Tooltip
 
 PARAMETERS = (
     ("Q", "q", "Q 是读数每 0.1 秒内可能实际变化的程度。增大 Q，曲线跟得更快，也会多保留抖动。"
@@ -73,15 +62,17 @@ class DesktopApp:
         self._state_text = tk.StringVar(value="未连接")
         self._device_text = tk.StringVar()
         self._record_text = tk.StringVar(value="尚未记录")
+        self._impulse_value = tk.StringVar(value="—")
+        self._impulse_details = tk.StringVar()
         self._baud = tk.StringVar(value=str(BAUD_RATE))
         self._port_name = tk.StringVar()
         self._readings = [tk.StringVar(value="—") for _ in CHANNELS]
-        self._channel = tk.StringVar(value=CHANNELS[1][0])
+        self._channel = tk.IntVar(value=1)
         self._span = tk.StringVar(value="30 秒")
 
         root.title("HX711 采集卡上位机")
-        root.configure(background=BACKGROUND)
-        root.geometry("1080x710")
+        root.configure(background=theme.WINDOW)
+        root.geometry("1160x750")
         root.minsize(860, 630)
         root.protocol("WM_DELETE_WINDOW", self._close)
         self._styles()
@@ -90,88 +81,113 @@ class DesktopApp:
         self._poll()
 
     def _styles(self):
-        default_font = font.nametofont("TkDefaultFont")
         style = ttk.Style(self.root)
         style.theme_use("clam")
-        self._bold = default_font.copy()
-        self._bold.configure(weight="bold")
-        self._title_font = default_font.copy()
-        self._title_font.configure(size=14, weight="bold")
-        self._value_font = default_font.copy()
-        self._value_font.configure(size=17, weight="bold")
+        self._fonts = {}
+        for name, family, size, weight in (
+            ("body", theme.BODY_FONT, theme.BODY_SIZE, "normal"),
+            ("label", theme.BODY_FONT, theme.LABEL_SIZE, "normal"),
+            ("section", theme.BODY_FONT, theme.SECTION_SIZE, "bold"),
+            ("title", theme.BODY_FONT, theme.TITLE_SIZE, "bold"),
+            ("readout", theme.NUMBER_FONT, theme.READOUT_SIZE, "bold"),
+            ("count", theme.NUMBER_FONT, theme.COUNT_SIZE, "normal"),
+        ):
+            face = font.nametofont(family).copy()
+            face.configure(size=size, weight=weight)
+            self._fonts[name] = face
+
         style.configure(
-            ".", font=default_font, background=PANEL, foreground=TEXT, bordercolor=BORDER,
-            lightcolor=PANEL, darkcolor=PANEL, selectbackground=SELECTED, selectforeground=TEXT, focuscolor=ACCENT,
+            ".", font=self._fonts["body"], background=theme.PANEL, foreground=theme.TEXT, bordercolor=theme.BORDER,
+            lightcolor=theme.PANEL, darkcolor=theme.PANEL, selectbackground=theme.SELECTED,
+            selectforeground=theme.TEXT, focuscolor=theme.ACCENT,
         )
-        style.configure("TFrame", background=BACKGROUND)
-        style.configure("Panel.TFrame", background=PANEL)
-        style.configure("Bordered.Panel.TFrame", background=PANEL, borderwidth=1, relief="solid",
-                        lightcolor=BORDER, darkcolor=BORDER)
-        style.configure("Metric.TFrame", background=SURFACE)
-        style.configure("TLabel", background=PANEL, foreground=TEXT)
-        style.configure("Muted.TLabel", foreground=MUTED)
-        style.configure("Shell.TLabel", background=BACKGROUND, foreground=MUTED)
-        style.configure("Title.TLabel", background=BACKGROUND, foreground=TEXT, font=self._title_font)
-        style.configure("Heading.TLabel", font=self._bold, foreground=ACCENT)
-        style.configure("Caption.TLabel", background=SURFACE, foreground=MUTED)
-        style.configure("Value.TLabel", background=SURFACE, font=self._value_font)
-        style.configure("State.TLabel", background=BACKGROUND, foreground=MUTED, font=self._bold)
-        style.configure("Live.State.TLabel", background=BACKGROUND, foreground="#7BD6BB", font=self._bold)
-        style.configure("TEntry", fieldbackground=INPUT, insertcolor=TEXT, padding=(6, 4))
-        style.configure("TCombobox", fieldbackground=INPUT, arrowcolor=MUTED, padding=(6, 4))
-        style.map("TCombobox", fieldbackground=[("readonly", INPUT)], selectbackground=[("readonly", INPUT)])
-        self.root.option_add("*TCombobox*Listbox.background", INPUT)
-        self.root.option_add("*TCombobox*Listbox.foreground", TEXT)
-        self.root.option_add("*TCombobox*Listbox.selectBackground", SELECTED)
-        self.root.option_add("*TCombobox*Listbox.selectForeground", TEXT)
-        style.configure("TCheckbutton", indicatorbackground=INPUT, indicatorforeground=TEXT, padding=(2, 0))
-        style.map("TCheckbutton", background=[("active", PANEL)],
-                  indicatorbackground=[("selected", BLUE)], indicatorcolor=[("selected", BLUE)])
-        style.configure("TButton", padding=(8, 5), background=SURFACE, borderwidth=1)
-        style.map("TButton", background=[("disabled", PANEL), ("pressed", SELECTED), ("active", "#354357")],
-                  foreground=[("disabled", DIM)], bordercolor=[("focus", ACCENT), ("active", "#526888")])
-        style.configure("Primary.TButton", font=self._bold, padding=(11, 5), background=BLUE, foreground="#FFFFFF")
+        style.configure("TFrame", background=theme.WINDOW)
+        style.configure("Panel.TFrame", background=theme.PANEL)
+        style.configure("Bordered.Panel.TFrame", borderwidth=1, relief="solid",
+                        lightcolor=theme.BORDER, darkcolor=theme.BORDER)
+        style.configure("TLabel", background=theme.PANEL, foreground=theme.TEXT)
+        style.configure("Muted.TLabel", foreground=theme.MUTED, font=self._fonts["label"])
+        style.configure("Title.TLabel", background=theme.WINDOW, font=self._fonts["title"])
+        style.configure("Heading.TLabel", font=self._fonts["section"])
+        style.configure("Value.TLabel", font=self._fonts["readout"])
+        style.configure("Impulse.Value.TLabel", foreground=theme.ACCENT)
+        style.configure("Count.TLabel", font=self._fonts["count"])
+        style.configure("State.TLabel", background=theme.WINDOW, foreground=theme.MUTED)
+        style.configure("Live.State.TLabel", foreground=theme.LIVE)
+        field_edges = [("disabled", theme.BORDER), ("focus", theme.ACCENT)]
+        style.configure("TEntry", fieldbackground=theme.FIELD, insertcolor=theme.TEXT,
+                        bordercolor=theme.FIELD_BORDER, padding=(8, 6))
+        style.map("TEntry", bordercolor=field_edges)
+        style.configure("TCombobox", fieldbackground=theme.FIELD, arrowcolor=theme.MUTED,
+                        bordercolor=theme.FIELD_BORDER, padding=(8, 6))
+        style.map("TCombobox", fieldbackground=[("readonly", theme.FIELD)],
+                  selectbackground=[("readonly", theme.FIELD)], bordercolor=field_edges)
+        self.root.option_add("*TCombobox*Listbox.background", theme.FIELD)
+        self.root.option_add("*TCombobox*Listbox.foreground", theme.TEXT)
+        self.root.option_add("*TCombobox*Listbox.selectBackground", theme.SELECTED)
+        self.root.option_add("*TCombobox*Listbox.selectForeground", theme.TEXT)
+        style.configure("TCheckbutton", indicatorbackground=theme.FIELD, indicatorforeground=theme.TEXT, padding=(2, 3))
+        style.map("TCheckbutton", background=[("active", theme.PANEL)],
+                  indicatorbackground=[("selected", theme.PRIMARY)], indicatorcolor=[("selected", theme.PRIMARY)])
+        style.configure("TButton", padding=(10, 7), background=theme.CONTROL, borderwidth=1)
+        style.map("TButton", background=[("disabled", theme.PANEL), ("pressed", theme.SELECTED), ("active", theme.HOVER)],
+                  foreground=[("disabled", theme.DISABLED)], bordercolor=[("focus", theme.ACCENT)])
+        style.configure("Primary.TButton", background=theme.PRIMARY, foreground=theme.ON_PRIMARY)
         style.map(
-            "Primary.TButton", background=[("disabled", SURFACE), ("pressed", "#285696"), ("active", "#3D79CF")],
-            foreground=[("disabled", DIM)],
+            "Primary.TButton",
+            background=[("disabled", theme.PANEL), ("pressed", theme.PRIMARY_PRESSED), ("active", theme.PRIMARY_HOVER)],
         )
-        style.configure("Stop.TButton", padding=(9, 5), foreground=FILTER_COLOR)
-        style.configure("Help.TButton", padding=(1, 2), foreground=ACCENT, font=self._bold)
-        style.configure("TSeparator", background=BORDER)
+        style.configure("Stop.TButton", foreground=theme.FILTER)
+        style.configure("Help.TButton", padding=(3, 5), foreground=theme.ACCENT)
+        style.configure("Detail.TButton", padding=(8, 4))
+        style.configure("Channel.Toolbutton", background=theme.PANEL, foreground=theme.MUTED, padding=(9, 6))
+        style.map("Channel.Toolbutton", background=[("selected", theme.SELECTED), ("active", theme.HOVER)],
+                  foreground=[("selected", theme.TEXT)],
+                  bordercolor=[("focus", theme.ACCENT), ("selected", theme.BORDER)])
+        style.configure("TSeparator", background=theme.BORDER, lightcolor=theme.BORDER, darkcolor=theme.BORDER)
 
     def _layout(self):
-        outer = ttk.Frame(self.root, padding=(12, 10))
+        outer = ttk.Frame(self.root, padding=(18, 15))
         outer.pack(fill="both", expand=True)
         outer.columnconfigure(1, weight=1)
-        outer.rowconfigure(2, weight=1)
+        outer.rowconfigure(1, weight=1)
 
         toolbar = ttk.Frame(outer)
-        toolbar.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 8))
+        toolbar.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 14))
         ttk.Label(toolbar, text="HX711 采集卡上位机", style="Title.TLabel").pack(side="left")
-        self._start_button = ttk.Button(toolbar, text="开始记录", style="Primary.TButton", command=self._start)
-        self._stop_button = ttk.Button(toolbar, text="结束记录", style="Stop.TButton", command=self._stop)
-        self._export_button = ttk.Button(toolbar, text="导出为 CSV", command=self._request_export)
-        for button in (self._export_button, self._stop_button, self._start_button):
-            button.pack(side="right", padx=(5, 0))
-        self._state_label = ttk.Label(outer, textvariable=self._state_text, style="State.TLabel")
-        self._state_label.grid(row=1, column=1, sticky="e", pady=(0, 7))
-        status = ttk.Label(outer, textvariable=self._device_text, style="Shell.TLabel", wraplength=650)
-        status.grid(row=3, column=1, sticky="e", pady=(6, 0))
+        self._state_label = ttk.Label(toolbar, textvariable=self._state_text, style="State.TLabel")
+        self._state_label.pack(side="right")
+        self._device_details = ttk.Button(toolbar, text="设备消息", style="Detail.TButton",
+                                          command=self._show_device_details)
 
-        sidebar = ttk.Frame(outer, style="Bordered.Panel.TFrame", padding=(13, 11))
-        sidebar.grid(row=2, column=0, sticky="ns", padx=(0, 8))
+        sidebar = ttk.Frame(outer, style="Bordered.Panel.TFrame", padding=(15, 14))
+        sidebar.grid(row=1, column=0, sticky="ns", padx=(0, 12))
         self._connection_controls(sidebar)
         self._filter_controls(sidebar)
 
-        viewer = ttk.Frame(outer, style="Bordered.Panel.TFrame", padding=(10, 9))
-        viewer.grid(row=2, column=1, sticky="nsew")
+        viewer = ttk.Frame(outer, style="Bordered.Panel.TFrame", padding=(14, 13))
+        viewer.grid(row=1, column=1, sticky="nsew")
         self._viewer(viewer)
 
-        ttk.Label(outer, textvariable=self._record_text, style="State.TLabel").grid(
-            row=3, column=0, sticky="w", pady=(6, 0)
+        footer = ttk.Frame(outer, style="Bordered.Panel.TFrame", padding=(13, 9))
+        footer.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(12, 0))
+        footer.columnconfigure(0, weight=1)
+        ttk.Label(footer, textvariable=self._record_text, style="Heading.TLabel").grid(row=0, column=0, sticky="w")
+
+        actions = ttk.Frame(footer, style="Panel.TFrame")
+        actions.grid(row=0, column=1, sticky="e")
+        self._start_button = ttk.Button(actions, text="开始记录", style="Primary.TButton", command=self._start)
+        self._stop_button = ttk.Button(actions, text="结束记录", style="Stop.TButton", command=self._stop)
+        self._impulse_button = ttk.Button(actions, text="计算总冲", command=self._calculate_impulse)
+        self._export_button = ttk.Button(actions, text="导出为 CSV", command=self._request_export)
+        for column, button in enumerate((self._start_button, self._stop_button, self._impulse_button, self._export_button)):
+            button.grid(row=0, column=column, padx=(6, 0))
+
+        ttk.Label(footer, textvariable=self._action_message, style="Muted.TLabel", wraplength=460).grid(
+            row=1, column=0, sticky="w", pady=(4, 0)
         )
-        ttk.Label(outer, textvariable=self._action_message, style="Shell.TLabel", wraplength=800).grid(
-            row=4, column=0, columnspan=2, sticky="w"
+        ttk.Label(footer, textvariable=self._impulse_details, style="Muted.TLabel").grid(
+            row=1, column=1, sticky="e", pady=(4, 0)
         )
 
     def _connection_controls(self, panel):
@@ -180,12 +196,12 @@ class DesktopApp:
         box.columnconfigure(0, weight=1)
         ttk.Label(box, text="串口连接", style="Heading.TLabel").grid(row=0, column=0, sticky="w")
         ttk.Label(box, text="串口", style="Muted.TLabel").grid(row=1, column=0, sticky="w", pady=(9, 2))
-        self._port_box = ttk.Combobox(box, textvariable=self._port_name, width=21)
+        self._port_box = ttk.Combobox(box, textvariable=self._port_name, width=20)
         self._port_box.grid(row=2, column=0, columnspan=2, sticky="ew")
         ttk.Label(box, text="波特率", style="Muted.TLabel").grid(row=3, column=0, sticky="w", pady=(9, 2))
         self._baud_box = ttk.Combobox(
             box, textvariable=self._baud, values=("9600", "19200", "38400", "57600", "115200", "230400"),
-            width=10,
+            width=8,
         )
         self._baud_box.grid(row=4, column=0, sticky="ew")
         self._refresh_button = ttk.Button(box, text="刷新串口", command=self._refresh_ports)
@@ -194,7 +210,7 @@ class DesktopApp:
         self._connect_button.grid(row=5, column=0, pady=(8, 0), sticky="ew")
         self._demo_button = ttk.Button(box, text="模拟数据", command=self.start_demo)
         self._demo_button.grid(row=5, column=1, padx=(5, 0), pady=(8, 0), sticky="ew")
-        ttk.Separator(panel).pack(fill="x", pady=13)
+        ttk.Separator(panel).pack(fill="x", pady=15)
 
     def _filter_controls(self, panel):
         box = ttk.Frame(panel, style="Panel.TFrame")
@@ -227,42 +243,56 @@ class DesktopApp:
     def _viewer(self, viewer):
         readings = ttk.Frame(viewer, style="Panel.TFrame")
         readings.pack(fill="x")
-        readings.columnconfigure((0, 1, 2), weight=1, uniform="reading")
-        for column, (name, unit, _) in enumerate(CHANNELS):
-            card = ttk.Frame(readings, style="Metric.TFrame", padding=(9, 5))
-            card.grid(row=0, column=column, sticky="ew", padx=(0, 5) if column < 2 else 0)
-            ttk.Label(card, text=f"{name} ({unit})", style="Caption.TLabel").pack(anchor="w")
-            ttk.Label(card, textvariable=self._readings[column], style="Value.TLabel").pack(anchor="w")
+        readouts = (
+            ("当前推力 (N)", self._readings[THRUST_CHANNEL], "Value.TLabel"),
+            ("本次总冲 (N·s)", self._impulse_value, "Impulse.Value.TLabel"),
+            ("去皮计数", self._readings[1], "Count.TLabel"),
+            ("原始计数", self._readings[0], "Count.TLabel"),
+        )
+        for index, (label, value, style) in enumerate(readouts):
+            column = index * 2
+            readings.columnconfigure(column, weight=1, uniform="readings")
+            ttk.Label(readings, text=label, style="Muted.TLabel").grid(row=0, column=column, sticky="w", padx=8)
+            ttk.Label(readings, textvariable=value, style=style).grid(row=1, column=column, sticky="w", padx=8, pady=(3, 0))
+            if index < len(readouts) - 1:
+                ttk.Separator(readings, orient="vertical").grid(row=0, column=column + 1, rowspan=2, sticky="ns")
 
-        ttk.Separator(viewer).pack(fill="x", pady=(9, 6))
+        ttk.Separator(viewer).pack(fill="x", pady=(12, 8))
         tools = ttk.Frame(viewer, style="Panel.TFrame")
-        tools.pack(fill="x", pady=(0, 6))
-        ttk.Label(tools, text="实时曲线", style="Heading.TLabel").pack(side="left", padx=(3, 7))
-        ttk.Combobox(
-            tools, state="readonly", width=8, textvariable=self._channel, values=[c[0] for c in CHANNELS],
-        ).pack(side="left")
+        tools.pack(fill="x", pady=(0, 8))
+        self._thrust_view = ttk.Radiobutton(tools, text="推力曲线", value=THRUST_CHANNEL,
+                                            variable=self._channel, style="Channel.Toolbutton")
+        self._thrust_view.pack(side="left")
+        for index in (1, 0):
+            ttk.Radiobutton(tools, text=CHANNELS[index][0], value=index, variable=self._channel,
+                            style="Channel.Toolbutton").pack(side="left", padx=(3, 0))
         ttk.Combobox(
             tools, state="readonly", width=6, textvariable=self._span, values=("10 秒", "30 秒", "60 秒"),
-        ).pack(side="left", padx=6)
-        legend = tk.Frame(tools, background=PANEL)
-        legend.pack(side="right")
-        tk.Label(legend, text="━", fg=RAW_COLOR, bg=PANEL, font=self._bold).pack(side="left")
-        ttk.Label(legend, text="原始").pack(side="left", padx=(3, 8))
-        self._kalman_key = tk.Frame(legend, background=PANEL)
-        tk.Label(self._kalman_key, text="━", fg=FILTER_COLOR, bg=PANEL, font=self._bold).pack(side="left")
-        ttk.Label(self._kalman_key, text="滤波").pack(side="left", padx=(3, 1))
+        ).pack(side="right")
+        legend = ttk.Frame(tools, style="Panel.TFrame")
+        legend.pack(side="right", padx=(0, 8))
+        self._legend_item(legend, "原始", theme.ACCENT)
+        self._kalman_key = ttk.Frame(legend, style="Panel.TFrame")
+        self._legend_item(self._kalman_key, "滤波", theme.FILTER)
         self.plot = LivePlot(viewer)
         self.plot.pack(fill="both", expand=True)
+
+    @staticmethod
+    def _legend_item(legend, label, color):
+        key_line = tk.Canvas(legend, width=13, height=10, background=theme.PANEL, highlightthickness=0)
+        key_line.create_line(0, 5, 13, 5, fill=color, width=2)
+        key_line.pack(side="left")
+        ttk.Label(legend, text=label, style="Muted.TLabel").pack(side="left", padx=(4, 8))
 
     def _refresh_ports(self):
         selection = self._ports.get(self._port_name.get(), self._port_name.get().strip())
         try:
             ports = available_ports()
         except (OSError, ValueError) as error:
-            self._action_message.set(f"无法列出串口 · {error}")
+            self._action_message.set(f"无法列出串口。{error}")
             return
         self._ports = {
-            f"{device}  ·  {description}" if description and description != "n/a" else device: device
+            f"{device} ({description})" if description and description != "n/a" else device: device
             for device, description in ports
         }
         self._port_box.configure(values=tuple(self._ports))
@@ -297,6 +327,9 @@ class DesktopApp:
 
     def start_demo(self):
         self._open("demo", DemoStream)
+
+    def _show_device_details(self):
+        messagebox.showinfo("设备消息", self._device_text.get(), parent=self.root)
 
     def _open(self, source, open_stream):
         try:
@@ -343,11 +376,26 @@ class DesktopApp:
         try:
             self.acquisition.start_recording()
             self._action_message.set("")
+            self._impulse_value.set("—")
+            self._impulse_details.set("")
         except (OSError, RuntimeError) as error:
-            self._action_message.set(f"无法开始记录 · {error}")
+            self._action_message.set(f"无法开始记录。{error}")
 
     def _stop(self):
         self.acquisition.stop_recording()
+        self._action_message.set("")
+
+    def _calculate_impulse(self):
+        try:
+            result = self.acquisition.total_impulse()
+        except (RuntimeError, ValueError) as error:
+            self._action_message.set(str(error))
+            return
+        self._impulse_value.set(f"{result.newton_seconds:.6g}")
+        self._impulse_details.set(
+            f"积分时长 {result.duration_ms / 1000:g} s，"
+            f"最大采样间隔 {result.max_interval_ms:,} ms"
+        )
         self._action_message.set("")
 
     def _request_export(self):
@@ -364,7 +412,7 @@ class DesktopApp:
             try:
                 self.acquisition.export_last(path)
             except (OSError, RuntimeError, ValueError) as error:
-                self._export_result.put(f"导出失败 · {error}")
+                self._export_result.put(f"导出失败。{error}")
             else:
                 self._export_result.put(f"已导出 {path.name}")
 
@@ -376,14 +424,20 @@ class DesktopApp:
     def _render(self, state: Snapshot):
         active = state.connection is not Connection.IDLE
         live = state.connection is Connection.LIVE
+        stalled = live and state.last_received is not None and time.monotonic() - state.last_received > 2
+        demo_label = f"模拟数据 · {DemoStream.SAMPLE_RATE_HZ} 样本/秒"
         label = {
-            Connection.IDLE: "●  未连接",
-            Connection.OPENING: "●  正在连接",
-            Connection.LIVE: "●  模拟数据" if state.source == "demo" else "●  串口已连接",
-            Connection.CLOSING: "●  正在断开",
+            Connection.IDLE: "串口未连接",
+            Connection.OPENING: "正在连接串口",
+            Connection.LIVE: demo_label if state.source == "demo" else "串口已连接",
+            Connection.CLOSING: "正在断开串口",
         }[state.connection]
+        if state.connection_error:
+            label = "串口连接异常"
+        elif stalled and state.source == "serial":
+            label = "串口暂无数据"
         self._state_text.set(label)
-        self._state_label.configure(style="Live.State.TLabel" if live else "State.TLabel")
+        self._state_label.configure(style="Live.State.TLabel" if live and not stalled else "State.TLabel")
         self._connect_button.configure(text="断开" if active else "连接")
         self._connect_button.state(("disabled",) if state.connection is Connection.CLOSING else ("!disabled",))
         for widget in (self._port_box, self._baud_box, self._refresh_button, self._demo_button):
@@ -391,31 +445,41 @@ class DesktopApp:
 
         info = []
         if state.connection_error:
-            info.append("串口连接中断或打开失败 · " + state.connection_error)
+            info.append("串口连接中断或打开失败。" + state.connection_error)
         elif state.notice:
             info.append(_notice_text(state.notice))
         if live and state.last_received is None:
             info.append("等待有效的串口数据")
-        elif live and time.monotonic() - state.last_received > 2:
+        elif stalled:
             info.append("最近 2 秒未收到有效样本")
         if state.rejected:
             info.append(f"已跳过 {state.rejected:,} 行无效数据")
-        self._device_text.set("  ·  ".join(info) if info else (
-            "模拟信号 · 80 样本/秒" if live and state.source == "demo" else
-            "115200 / 8N1 是采集卡的出厂串口设置" if not active else "实时采集"
-        ))
+        self._device_text.set("\n".join(info))
+        if info and not self._device_details.winfo_manager():
+            self._device_details.pack(side="right", before=self._state_label, padx=(10, 0))
+        elif not info and self._device_details.winfo_manager():
+            self._device_details.pack_forget()
 
         busy = self._export_thread is not None
-        self._start_button.state(("!disabled",) if live and not state.recording and not busy else ("disabled",))
-        self._stop_button.state(("!disabled",) if state.recording else ("disabled",))
-        self._export_button.state(("!disabled",) if state.recorded and not state.recording and not busy else ("disabled",))
+        can_impulse = state.recorded >= 2 and not state.recording and not state.record_error
+        for control, enabled in (
+            (self._start_button, live and not state.recording and not busy),
+            (self._stop_button, state.recording),
+            (self._impulse_button, can_impulse),
+            (self._export_button, state.recorded and not state.recording and not busy),
+        ):
+            control.state(("!disabled",) if enabled else ("disabled",))
+        for control, primary in ((self._start_button, not can_impulse), (self._impulse_button, can_impulse)):
+            style = "Primary.TButton" if primary else "TButton"
+            if control.cget("style") != style:
+                control.configure(style=style)
         if state.record_error:
-            self._record_text.set(f"写入中止 · 已保留 {state.recorded:,} 行")
+            self._record_text.set(f"写入中止，已保留 {state.recorded:,} 行")
         elif state.recording:
-            self._record_text.set(f"●  正在记录 · {state.recorded:,} 行")
+            self._record_text.set(f"正在记录，已采集 {state.recorded:,} 行")
         elif state.recorded:
             summary = "待导出" if state.unsaved else "已导出"
-            self._record_text.set(f"{summary} · {state.recorded:,} 行")
+            self._record_text.set(f"{state.recorded:,} 行，{summary}")
         else:
             self._record_text.set("尚无记录")
 
@@ -425,15 +489,22 @@ class DesktopApp:
             if value is None:
                 text = "—" if not sample else "未提供"
             else:
-                text = f"{value:,}" if index < 2 else f"{float(value):,.6g}"
+                text = f"{value:.6g}" if index == THRUST_CHANNEL else f"{value:,}"
             self._readings[index].set(text)
         if self._filter_on.get():
             self._kalman_key.pack(side="left")
         else:
             self._kalman_key.pack_forget()
+        empty_message = {
+            Connection.IDLE: "串口连接异常，请查看设备消息" if state.connection_error else "连接后显示实时曲线",
+            Connection.OPENING: "正在打开串口…",
+            Connection.LIVE: "等待设备发送有效数据",
+            Connection.CLOSING: "正在断开串口…",
+        }[state.connection]
         self.plot.update_series(
-            state.pending, [c[0] for c in CHANNELS].index(self._channel.get()),
+            state.pending, self._channel.get(),
             int(self._span.get().split()[0]), self._filter_on.get(),
+            empty_message=empty_message,
             clear=state.connection_id != self._connection_id,
         )
         self._connection_id = state.connection_id

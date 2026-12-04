@@ -42,6 +42,8 @@ class SerialStream:
 
 
 class DemoStream:
+    SAMPLE_RATE_HZ = 80
+
     def __init__(self):
         self._index = 0
         self._next = time.monotonic()
@@ -54,12 +56,12 @@ class DemoStream:
             return preamble
 
         time.sleep(max(0, self._next - time.monotonic()))
-        t = self._index / 80
+        t = self._index / self.SAMPLE_RATE_HZ
         level = 65 if int(t / 5) % 2 else 0
         force = level + 23 * math.sin(t * 1.8) + self._random.gauss(0, 3.2)
         net = round(force * 108)
         self._index += 1
-        self._next = max(self._next + 1 / 80, time.monotonic())
+        self._next = max(self._next + 1 / self.SAMPLE_RATE_HZ, time.monotonic())
         return f"{round(t * 1000)},{250000 + net},{net},{net / 108:.3f}\r\n".encode("ascii")
 
     def close(self):

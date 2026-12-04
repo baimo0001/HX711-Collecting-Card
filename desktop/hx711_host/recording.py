@@ -5,6 +5,7 @@ import codecs
 import csv
 from dataclasses import dataclass
 from datetime import datetime
+from decimal import Decimal
 import io
 import os
 from pathlib import Path
@@ -30,6 +31,13 @@ class Measurement:
     filtered: tuple[float, float, float | None] | None
 
 
+@dataclass(frozen=True, slots=True)
+class ImpulseResult:
+    newton_seconds: Decimal
+    duration_ms: int
+    max_interval_ms: int
+
+
 class Recording:
     def __init__(self):
         self._file = TemporaryFile(mode="w+b", buffering=0)
@@ -37,6 +45,11 @@ class Recording:
         self._writer = csv.writer(self._line)
         self._size = 0
         self.count = 0
+        self._first: Measurement | None = None
+        self._last: Measurement | None = None
+        self._missing_force = 0
+        self._max_interval_ms = 0
+        self._twice_impulse_n_ms = Decimal(0)
         try:
             self._write(codecs.BOM_UTF8)
             self._write(self._encode_row(CSV_COLUMNS))
@@ -71,6 +84,39 @@ class Recording:
             *parameters,
         )))
         self.count += 1
+        self._accumulate_impulse(measurement)
+
+    def _accumulate_impulse(self, measurement: Measurement):
+        force_n = measurement.sample.force_n
+        if force_n is None:
+            self._missing_force += 1
+
+        previous = self._last
+        if previous is None:
+            self._first = measurement
+        elif previous.segment == measurement.segment:
+            # Within one segment, plot_ms follows the device clock through rollover.
+            elapsed = measurement.plot_ms - previous.plot_ms
+            self._max_interval_ms = max(self._max_interval_ms, elapsed)
+            previous_force_n = previous.sample.force_n
+            if previous_force_n is not None and force_n is not None:
+                self._twice_impulse_n_ms += (previous_force_n + force_n) * elapsed
+        self._last = measurement
+
+    def total_impulse(self) -> ImpulseResult:
+        first, last = self._first, self._last
+        if first is None or last is None or self.count < 2:
+            raise ValueError("计算总冲至少需要两个推力样本")
+        if first.segment != last.segment:
+            raise ValueError("本次记录跨越了设备重启，请重新记录完整的推力过程")
+        if self._missing_force:
+            raise ValueError(f"有 {self._missing_force:,} 个样本缺少标定力值，请完成标定后重新记录")
+        duration_ms = last.plot_ms - first.plot_ms
+        if duration_ms <= 0:
+            raise ValueError("请记录至少两个时间不同的推力样本")
+
+        # Divide by two for the trapezoid average and by 1000 for seconds.
+        return ImpulseResult(self._twice_impulse_n_ms / 2000, duration_ms, self._max_interval_ms)
 
     def export(self, destination: Path):
         temporary_path = None

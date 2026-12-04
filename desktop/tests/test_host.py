@@ -148,6 +148,29 @@ class RecordTests(TestCase):
         self.recording.export(self.target)
         self.assertTrue(self.target.read_bytes().startswith(codecs.BOM_UTF8))
 
+    def test_total_impulse_integrates_the_raw_force_on_irregular_intervals(self):
+        for millis, force in ((1000, "0"), (1100, "10"), (1400, "10"), (1500, "0")):
+            sample = Sample(millis, 0, 0, Decimal(force))
+            row = Measurement(sample, millis - 300, 1, (0, 0, 99.0))
+            self.recording.append(row, self.time, "serial", DEFAULT_SETTINGS)
+        result = self.recording.total_impulse()
+        self.assertEqual((result.newton_seconds, result.duration_ms, result.max_interval_ms),
+                         (Decimal("4"), 500, 300))
+
+    def test_total_impulse_rejects_a_missing_force_sample(self):
+        for millis, force in ((0, Decimal(0)), (10, None), (20, Decimal(4))):
+            self.recording.append(Measurement(Sample(millis, 0, 0, force), millis, 1, None),
+                                  self.time, "serial", None)
+        with self.assertRaisesRegex(ValueError, "缺少标定力值"):
+            self.recording.total_impulse()
+
+    def test_total_impulse_requires_distinct_timestamps(self):
+        row = Measurement(Sample(0, 0, 0, Decimal(2)), 0, 1, None)
+        self.recording.append(row, self.time, "serial", None)
+        self.recording.append(row, self.time, "serial", None)
+        with self.assertRaisesRegex(ValueError, "时间不同"):
+            self.recording.total_impulse()
+
     def test_partial_disk_write_does_not_export_partial_row(self):
         row = Measurement(Sample(0, 20, 0, None), 0, 1, None)
         self.recording.append(row, self.time, "serial", None)
@@ -201,6 +224,8 @@ class AcquisitionTests(TestCase):
         wait_for(lambda: status().connection is Connection.IDLE)
         self.assertFalse(status().recording)
         self.assertIn("unplugged", status().connection_error)
+        with self.assertRaisesRegex(ValueError, "设备重启"):
+            self.acquisition.total_impulse()
         with TemporaryDirectory() as directory:
             file_path = Path(directory) / "data.csv"
             self.acquisition.export_last(file_path)
@@ -225,6 +250,21 @@ class AcquisitionTests(TestCase):
             self.acquisition.export_last(file_path)
             _, rows = read_csv(file_path)
         self.assertEqual([int(row["elapsed_ms"]) for row in rows], list(range(4000)))
+
+    def test_total_impulse_uses_only_the_recorded_span_through_rollover(self):
+        status = self.acquisition.snapshot
+        self.stream.queue.put(b"\n4294967276,0,0,999\n")
+        wait_for(lambda: status().latest is not None)
+        self.acquisition.start_recording()
+        self.stream.queue.put(b"4294967286,0,0,-2\n4294967286,0,0,-2\n10,0,0,-2\n")
+        wait_for(lambda: status().recorded == 3)
+        with self.assertRaisesRegex(RuntimeError, "请先完成"):
+            self.acquisition.total_impulse()
+        self.acquisition.stop_recording()
+        self.stream.queue.put(b"20,0,0,999\n")
+        wait_for(lambda: status().latest.sample.elapsed_ms == 20)
+        result = self.acquisition.total_impulse()
+        self.assertEqual((result.newton_seconds, result.duration_ms), (Decimal("-0.04"), 20))
 
     def test_cancel_and_reconnect(self):
         self.acquisition.disconnect()

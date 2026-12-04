@@ -14,7 +14,7 @@ from typing import Callable
 
 from .kalman import KalmanBank, KalmanSettings
 from .protocol import LineFramer, Marker, Notice, Sample, UINT32_MAX
-from .recording import Measurement, Recording
+from .recording import ImpulseResult, Measurement, Recording
 from .streams import ByteStream
 
 _WRAP_WINDOW_MS = 60_000
@@ -216,6 +216,14 @@ class Acquisition:
     def stop_recording(self):
         with self._lock:
             self._recording = False
+
+    def total_impulse(self) -> ImpulseResult:
+        with self._lock:
+            if self._recording or self._record is None:
+                raise RuntimeError("请先完成一段推力记录")
+            if self._record_error:
+                raise RuntimeError("本次记录因写入错误中止，请重新记录完整的推力过程")
+            return self._record.total_impulse()
 
     def export_last(self, path: Path):
         with self._lock:
