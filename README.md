@@ -14,7 +14,9 @@
    | --- | --- | --- |
    | Windows 10 / 11，64 位 x64 | 文件名以 `Windows-x64.zip` 结尾 | `HX711-Host.exe` |
    | Intel Mac | 文件名以 `macOS-universal.zip` 结尾 | `HX711-Host.app` |
-   | Apple Silicon Mac，例如 M1、M2、M3 或更新机型 | 同一个 `macOS-universal.zip` | 同一个 `HX711-Host.app` |
+   | Apple Silicon Mac，例如 M1、M2、M3 或更新机型 | 文件名以 `macOS-arm64.zip` 结尾 | `HX711-Host.app` |
+
+   如果不确定 Mac 的芯片，点屏幕左上角的苹果菜单，再选「关于本机」。显示 Apple M 系列芯片时选择 `macOS-arm64.zip`，显示 Intel 处理器时选择 `macOS-universal.zip`。Apple Silicon 专用包直接在 arm64 上运行。
 
 2. **Windows** 右键 ZIP，选「全部解压缩」，进入解压后的文件夹，再双击 `HX711-Host.exe`。运行时请保留同文件夹里的 `_internal`。
 3. **Mac** 双击 ZIP 解压，再打开里面的 `HX711-Host.app`。发布包采用临时签名，首次打开可能出现系统提示。确认来自本仓库后，可按 Apple 的说明为这一个应用添加打开例外，或使用下文的源码运行方法。 [Apple 的打开应用说明](https://support.apple.com/zh-cn/102445)

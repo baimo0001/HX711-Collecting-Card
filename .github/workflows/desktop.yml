@@ -61,10 +61,21 @@ jobs:
           "$python_cmd" -m pip install -r requirements-build.txt
           "$python_cmd" -m unittest discover -s tests -v
           "$python_cmd" build_app.py
+          if [[ "$RUNNER_OS" == "macOS" ]]; then
+            "$python_cmd" build_app.py --macos-arch arm64
+          fi
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: hx711-release-${{ matrix.package }}
           path: desktop/dist/HX711-Host-*-${{ matrix.package }}.zip
+          if-no-files-found: error
+          compression-level: 0
+      - name: Upload Apple Silicon package
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: hx711-release-macOS-arm64
+          path: desktop/dist/HX711-Host-*-macOS-arm64.zip
           if-no-files-found: error
           compression-level: 0
 
@@ -120,8 +131,9 @@ jobs:
             exit 0
           fi
           mac="HX711-Host-$version-macOS-universal.zip"
+          arm64="HX711-Host-$version-macOS-arm64.zip"
           windows="HX711-Host-$version-Windows-x64.zip"
-          (cd packages && sha256sum "$mac" "$windows" > SHA256SUMS.txt)
-          gh release create "$tag" "packages/$mac" "packages/$windows" packages/SHA256SUMS.txt \
+          (cd packages && sha256sum "$arm64" "$mac" "$windows" > SHA256SUMS.txt)
+          gh release create "$tag" "packages/$arm64" "packages/$mac" "packages/$windows" packages/SHA256SUMS.txt \
             --target "$GITHUB_SHA" --title "HX711 上位机 $version" \
-            --notes '使用方法见仓库首页。macOS 通用包支持 Intel 和 Apple Silicon，Windows 包适用于 x64。'
+            --notes '新增实时推力曲线和一键总冲。Apple Silicon 请下载 macOS-arm64 专用包，Intel Mac 请下载 macOS-universal 通用包，Windows 请下载 Windows-x64 包。使用教程和串口协议见仓库首页。'

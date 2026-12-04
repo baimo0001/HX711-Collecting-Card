@@ -39,6 +39,8 @@ python build_app.py
 
 打包程序会启动实际构建的应用，验证参数说明、实时曲线、记录、总冲和 CSV 导出。运行成功后，ZIP 位于 `dist`。请用 Windows x64 Python 构建 Windows 包，用 python.org 的 macOS universal2 Python 构建原生支持两种 Mac 处理器的应用。GitHub Actions 在 Windows、Apple Silicon 和 Intel Mac 运行自动化检查。USB 实板和驱动仍按 [整板验收步骤](../docs/使用说明.md#整板验收) 操作。
 
+在 Apple Silicon Mac 上用原生 Python 运行 `python build_app.py --macos-arch arm64`，可另外生成 `macOS-arm64.zip`。构建会核对可执行文件的架构，并启动打包版确认它以 arm64 运行。
+
 主要模块
 
 - `protocol.py` 识别串口字节流、分行和校验数据。

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Build and smoke-test a release ZIP with the local Python and Tk runtime."""
 
+from argparse import ArgumentParser
 from importlib.metadata import distribution
 import json
 import os
@@ -37,26 +38,44 @@ def copy_licenses(destination: Path):
 
 
 def main():
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("--macos-arch", choices=("universal2", "arm64"),
+                        help="macOS package architecture (default: universal2)")
+    options = parser.parse_args()
+    mac = sys.platform == "darwin"
+    if options.macos_arch is not None and not mac:
+        parser.error("--macos-arch is only available on macOS")
+    if not mac and (sys.platform != "win32" or platform.machine().lower() not in {"amd64", "x86_64"}):
+        parser.error("Build on macOS or on Windows with x64 Python")
+
+    macos_arch = options.macos_arch or "universal2"
     dist = DESKTOP / "dist"
     build = DESKTOP / "build"
-    mac = sys.platform == "darwin"
-    if not mac and (sys.platform != "win32" or platform.machine().lower() not in {"amd64", "x86_64"}):
-        raise RuntimeError("Build on macOS with universal2 Python or on Windows with x64 Python")
+    bundle_dist = dist
+    if macos_arch == "arm64":
+        if platform.machine() != "arm64":
+            parser.error("Build and test the arm64 bundle with native Python on an Apple Silicon Mac")
+        build = build / "macOS-arm64"
+        bundle_dist = dist / "macOS-arm64"
 
     args = [
         sys.executable, "-m", "PyInstaller", "--noconfirm", "--windowed", "--onedir", "--noupx",
         "--name", NAME, "--paths", str(DESKTOP),
-        "--distpath", str(dist), "--workpath", str(build / "pyinstaller"), "--specpath", str(build),
+        "--distpath", str(bundle_dist), "--workpath", str(build / "pyinstaller"), "--specpath", str(build),
     ]
     if mac:
-        args.extend(("--target-architecture", "universal2", "--osx-bundle-identifier", "com.baimo0001.hx711host"))
+        args.extend(("--target-architecture", macos_arch, "--osx-bundle-identifier", "com.baimo0001.hx711host"))
     run([*args, str(DESKTOP / "hx711_host" / "__main__.py")], check=True, cwd=DESKTOP)
 
     if mac:
-        bundle = dist / f"{NAME}.app"
+        bundle = bundle_dist / f"{NAME}.app"
         executable = bundle / "Contents" / "MacOS" / NAME
+        architectures = run(["lipo", "-archs", str(executable)], check=True, capture_output=True, text=True)
+        expected = {"x86_64", "arm64"} if macos_arch == "universal2" else {"arm64"}
+        if set(architectures.stdout.split()) != expected:
+            raise RuntimeError(f"Unexpected architecture for {macos_arch}: {architectures.stdout.strip()}")
         run(["codesign", "--verify", "--deep", "--strict", str(bundle)], check=True)
-        label = "macOS-universal"
+        label = "macOS-universal" if macos_arch == "universal2" else "macOS-arm64"
     else:
         executable = dist / NAME / f"{NAME}.exe"
         label = "Windows-x64"
@@ -69,8 +88,11 @@ def main():
     process = run([str(executable), "--smoke-test", str(result)], timeout=50, env=environment)
     print(result.read_text(encoding="utf-8") if result.exists() else "No GUI test result was written.")
     process.check_returncode()
-    if not json.loads(result.read_text(encoding="utf-8"))["ok"]:
+    smoke = json.loads(result.read_text(encoding="utf-8"))
+    if not smoke["ok"]:
         raise RuntimeError("The bundled GUI smoke test did not pass")
+    if macos_arch == "arm64" and smoke["architecture"] != "arm64":
+        raise RuntimeError("The Apple Silicon bundle did not run as an arm64 process")
     filename = dist / f"{NAME}-{__version__}-{label}"
     if mac:
         with TemporaryDirectory() as package:
