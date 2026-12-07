@@ -79,6 +79,7 @@ CSV 前四列依次为设备开机后的毫秒数、原始计数、去皮计数�
 | 文件 | 用途 |
 | --- | --- |
 | [Collecting_Card.epro](hardware/Collecting_Card.epro) | 可在嘉立创EDA专业版导入的原理图和 PCB 工程 |
+| [3D 打印保护壳](hardware/enclosure) | SolidWorks 装配和零件、底壳和上盖的 STL、打印与装配说明 |
 | [Collecting_Card_Logger.ino](firmware/Collecting_Card_Logger/Collecting_Card_Logger.ino) | Arduino 固件 |
 | [使用说明](docs/使用说明.md) | 接线、烧录、标定和整板验收 |
 
@@ -98,5 +99,5 @@ CSV 前四列依次为设备开机后的毫秒数、原始计数、去皮计数�
 ## 许可证
 
 - 本项目 Arduino 固件、上位机源代码与协议示例采用 [MIT](LICENSES/MIT.txt)。
-- 本项目原理图和 PCB 设计采用 [CERN-OHL-P-2.0](LICENSES/CERN-OHL-P-2.0.txt)。硬件设计署名 baimo0001，器件库资源保留各自适用的权利和许可。
+- 本项目原理图、PCB 和 3D 打印保护壳设计采用 [CERN-OHL-P-2.0](LICENSES/CERN-OHL-P-2.0.txt)。硬件设计署名 baimo0001，器件库资源保留各自适用的权利和许可。
 - Arduino 核心、SD 和 HX711 库由使用者单独安装，适用各上游项目的许可证。
