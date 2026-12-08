@@ -24,6 +24,7 @@ def run(result_path: Path) -> int:
     try:
         with TemporaryDirectory() as directory:
             csv_path = Path(directory) / "测试记录.csv"
+            curve_path = Path(directory) / "仿真曲线.csv"
             root = tk.Tk()
             app = DesktopApp(root)
             root.geometry("860x630")
@@ -92,26 +93,27 @@ def run(result_path: Path) -> int:
                 assert app.plot.find_withtag("raw_trace"), "missing raw trace"
                 assert app.plot.find_withtag("kalman_trace"), "missing filtered trace"
                 assert app._impulse_button.instate(("disabled",))
+                assert app._thrust_export_button.instate(("disabled",))
                 app._stop_button.invoke()
                 wait_until(lambda: not app._impulse_button.instate(("disabled",)), calculate)
 
             def calculate():
-                assert app._export_button.winfo_ismapped()
-                assert (app._export_button.winfo_rootx() + app._export_button.winfo_width()
+                assert app._thrust_export_button.winfo_ismapped()
+                assert (app._thrust_export_button.winfo_rootx() + app._thrust_export_button.winfo_width()
                         <= root.winfo_rootx() + root.winfo_width())
                 app._impulse_button.invoke()
                 assert app._impulse_value.get() != "—"
                 assert "最大采样间隔" in app._impulse_details.get()
-                export()
+                export(app._export_button, csv_path, verify)
 
-            def export():
+            def export(button, path, next_step):
                 original = filedialog.asksaveasfilename
                 try:
-                    filedialog.asksaveasfilename = lambda **_kwargs: str(csv_path)
-                    app._export_button.invoke()
+                    filedialog.asksaveasfilename = lambda **_kwargs: str(path)
+                    button.invoke()
                 finally:
                     filedialog.asksaveasfilename = original
-                wait_until(lambda: app._export_thread is None, verify)
+                wait_until(lambda: app._export_thread is None, next_step)
 
             def verify():
                 with csv_path.open(encoding="utf-8-sig", newline="") as stream:
@@ -134,7 +136,22 @@ def run(result_path: Path) -> int:
                     for left, right in zip(rows, rows[1:])
                 )
                 assert app._impulse_value.get() == f"{impulse_from_csv:.6g}"
-                result.update(ok=True, csv_rows=len(rows), parameter_tooltips=3, impulse_verified=True)
+                result.update(csv_rows=len(rows), parameter_tooltips=3, impulse_verified=True)
+                wait_until(
+                    lambda: not app._thrust_export_button.instate(("disabled",)),
+                    lambda: export(app._thrust_export_button, curve_path, verify_curve),
+                )
+
+            def verify_curve():
+                with curve_path.open(encoding="utf-8-sig", newline="") as stream:
+                    reader = csv.reader(stream)
+                    assert next(reader) == ["time_s", "thrust_n"]
+                    rows = [(Decimal(elapsed), Decimal(force)) for elapsed, force in reader]
+                assert len(rows) >= 3 and rows[0] == (0, 0) and rows[-1][1] == 0
+                assert all(left[0] < right[0] for left, right in zip(rows, rows[1:]))
+                assert all(force >= 0 for _, force in rows) and any(force > 0 for _, force in rows)
+                assert "已导出" in app._action_message.get()
+                result.update(ok=True, thrust_csv_rows=len(rows))
                 root.quit()
 
             def callback_error(kind, value, stack):

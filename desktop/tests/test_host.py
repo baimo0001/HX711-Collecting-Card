@@ -148,6 +148,64 @@ class RecordTests(TestCase):
         self.recording.export(self.target)
         self.assertTrue(self.target.read_bytes().startswith(codecs.BOM_UTF8))
 
+    def test_thrust_export_matches_the_import_format(self):
+        for millis, force in ((1000, "0"), (1050, "22"), (1150, "18"), (2300, "16"), (2500, "0")):
+            row = Measurement(Sample(millis, 0, 0, Decimal(force)), millis - 700, 1, (0, 0, 99))
+            self.recording.append(row, self.time, "serial", DEFAULT_SETTINGS)
+
+        result = self.recording.export_thrust_curve(self.target)
+
+        self.assertEqual(self.target.read_bytes(), codecs.BOM_UTF8 + (
+            b"time_s,thrust_n\r\n0,0\r\n0.05,22\r\n0.15,18\r\n1.3,16\r\n1.5,0\r\n"
+        ))
+        self.assertEqual((result.duplicate_rows, result.clipped_rows, result.added_endpoints), (0, 0, 0))
+
+    def test_thrust_export_preserves_positive_samples_and_handles_wrap_and_duplicates(self):
+        for millis, plot_ms, force in (
+            (UINT32_MAX - 9, 40, "2.25"), (UINT32_MAX - 9, 40, "3.25"),
+            (10, 60, "-0.20"), (23, 73, "1.5"),
+        ):
+            row = Measurement(Sample(millis, 0, 0, Decimal(force)), plot_ms, 1, None)
+            self.recording.append(row, self.time, "serial", None)
+
+        result = self.recording.export_thrust_curve(self.target)
+
+        self.assertEqual(self.target.read_bytes().decode("utf-8-sig").splitlines(), [
+            "time_s,thrust_n", "0,0", "0.001,3.25", "0.021,0", "0.034,1.5", "0.035,0",
+        ])
+        self.assertEqual((result.duplicate_rows, result.clipped_rows, result.added_endpoints), (1, 1, 2))
+        raw_path = self.target.with_name("完整记录.csv")
+        self.recording.export(raw_path)
+        _, raw_rows = read_csv(raw_path)
+        self.assertEqual([row["force_N"] for row in raw_rows], ["2.25", "3.25", "-0.20", "1.5"])
+
+    def test_rejected_thrust_export_keeps_existing_file(self):
+        self.target.write_bytes(b"existing")
+        cases = (
+            ((1, "0"), (1, None), (1, "0"), "缺少标定力值"),
+            ((1, "0"), (1, "2"), (2, "0"), "设备重启"),
+            ((1, "0"), (1, "-2"), (1, "0"), "正推力"),
+        )
+        for *rows, message in cases:
+            with self.subTest(message=message):
+                recording = Recording()
+                self.addCleanup(recording.close)
+                for millis, (segment, force) in enumerate(rows):
+                    sample = Sample(millis, 0, 0, None if force is None else Decimal(force))
+                    recording.append(Measurement(sample, millis, segment, None), self.time, "serial", None)
+                with self.assertRaisesRegex(ValueError, message):
+                    recording.export_thrust_curve(self.target)
+                self.assertEqual(self.target.read_bytes(), b"existing")
+                self.assertEqual(list(self.target.parent.iterdir()), [self.target])
+
+    def test_thrust_export_requires_three_distinct_samples(self):
+        for millis, force in ((0, "0"), (5, "4"), (5, "5")):
+            row = Measurement(Sample(millis, 0, 0, Decimal(force)), millis, 1, None)
+            self.recording.append(row, self.time, "serial", None)
+        with self.assertRaisesRegex(ValueError, "三个"):
+            self.recording.export_thrust_curve(self.target)
+        self.assertFalse(self.target.exists())
+
     def test_total_impulse_integrates_the_raw_force_on_irregular_intervals(self):
         for millis, force in ((1000, "0"), (1100, "10"), (1400, "10"), (1500, "0")):
             sample = Sample(millis, 0, 0, Decimal(force))
@@ -250,6 +308,24 @@ class AcquisitionTests(TestCase):
             self.acquisition.export_last(file_path)
             _, rows = read_csv(file_path)
         self.assertEqual([int(row["elapsed_ms"]) for row in rows], list(range(4000)))
+
+    def test_thrust_export_uses_the_recording_and_preserves_the_unsaved_raw_log(self):
+        status = self.acquisition.snapshot
+        self.acquisition.start_recording()
+        self.stream.queue.put(b"\n550,10,0,0\n580,12,2,5\n630,10,0,0\n")
+        wait_for(lambda: status().recorded == 3)
+        self.acquisition.stop_recording()
+        with TemporaryDirectory() as directory:
+            file_path = Path(directory) / "curve.csv"
+            self.acquisition.export_last(file_path, thrust_curve=True)
+            self.assertEqual(read_csv(file_path), (["time_s", "thrust_n"], [
+                {"time_s": "0", "thrust_n": "0"},
+                {"time_s": "0.03", "thrust_n": "5"},
+                {"time_s": "0.08", "thrust_n": "0"},
+            ]))
+            self.assertTrue(status().unsaved)
+            self.acquisition.export_last(Path(directory) / "raw.csv")
+            self.assertFalse(status().unsaved)
 
     def test_total_impulse_uses_only_the_recorded_span_through_rollover(self):
         status = self.acquisition.snapshot

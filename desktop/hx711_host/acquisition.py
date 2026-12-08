@@ -14,7 +14,7 @@ from typing import Callable
 
 from .kalman import KalmanBank, KalmanSettings
 from .protocol import LineFramer, Marker, Notice, Sample, UINT32_MAX
-from .recording import ImpulseResult, Measurement, Recording
+from .recording import ImpulseResult, Measurement, Recording, ThrustExportResult
 from .streams import ByteStream
 
 _WRAP_WINDOW_MS = 60_000
@@ -225,13 +225,17 @@ class Acquisition:
                 raise RuntimeError("本次记录因写入错误中止，请重新记录完整的推力过程")
             return self._record.total_impulse()
 
-    def export_last(self, path: Path):
+    def export_last(self, path: Path, *, thrust_curve: bool = False) -> ThrustExportResult | None:
         with self._lock:
             record = self._record
             if self._recording or self._exporting or record is None or not record.count:
                 raise RuntimeError("请先结束含有采样数据的记录")
+            if thrust_curve and self._record_error:
+                raise RuntimeError("本次记录因写入错误中止，请重新记录完整的推力过程")
             self._exporting = True
         try:
+            if thrust_curve:
+                return record.export_thrust_curve(path)
             record.export(path)
             with self._lock:
                 self._saved = True

@@ -180,7 +180,13 @@ class DesktopApp:
         self._stop_button = ttk.Button(actions, text="结束记录", style="Stop.TButton", command=self._stop)
         self._impulse_button = ttk.Button(actions, text="计算总冲", command=self._calculate_impulse)
         self._export_button = ttk.Button(actions, text="导出为 CSV", command=self._request_export)
-        for column, button in enumerate((self._start_button, self._stop_button, self._impulse_button, self._export_button)):
+        self._thrust_export_button = ttk.Button(
+            actions, text="导出仿真 CSV", command=partial(self._request_export, thrust_curve=True),
+        )
+        for column, button in enumerate((
+            self._start_button, self._stop_button, self._impulse_button,
+            self._export_button, self._thrust_export_button,
+        )):
             button.grid(row=0, column=column, padx=(6, 0))
 
         ttk.Label(footer, textvariable=self._action_message, style="Muted.TLabel", wraplength=460).grid(
@@ -370,7 +376,7 @@ class DesktopApp:
     def _start(self):
         state = self.acquisition.snapshot()
         if state.unsaved and not messagebox.askyesno(
-            "上一段记录未导出", "开始新记录会替换上一段尚未导出的记录。继续吗？", parent=self.root
+            "完整记录未导出", "开始新记录会替换上一段完整记录。继续吗？", parent=self.root
         ):
             return
         try:
@@ -398,23 +404,35 @@ class DesktopApp:
         )
         self._action_message.set("")
 
-    def _request_export(self):
+    def _request_export(self, *, thrust_curve: bool = False):
+        filename = "HX711_thrust_%Y%m%d_%H%M%S.csv" if thrust_curve else "HX711_%Y%m%d_%H%M%S.csv"
         path = filedialog.asksaveasfilename(
-            parent=self.root, title="导出采集记录", defaultextension=".csv",
+            parent=self.root, title="导出仿真推力曲线" if thrust_curve else "导出采集记录", defaultextension=".csv",
             filetypes=(("CSV 文件", "*.csv"),),
-            initialfile=datetime.now().strftime("HX711_%Y%m%d_%H%M%S.csv"),
+            initialfile=datetime.now().strftime(filename),
         )
         if path:
-            self.export(Path(path))
+            self.export(Path(path), thrust_curve=thrust_curve)
 
-    def export(self, path: Path):
+    def export(self, path: Path, *, thrust_curve: bool = False):
         def write():
             try:
-                self.acquisition.export_last(path)
+                result = self.acquisition.export_last(path, thrust_curve=thrust_curve)
             except (OSError, RuntimeError, ValueError) as error:
                 self._export_result.put(f"导出失败。{error}")
             else:
-                self._export_result.put(f"已导出 {path.name}")
+                message = f"已导出 {path.name}"
+                if result is not None:
+                    changes = [
+                        f"{count:,} 行{action}" for count, action in (
+                            (result.duplicate_rows, "同毫秒合并"),
+                            (result.clipped_rows, "负值置零"),
+                            (result.added_endpoints, "零端点补入"),
+                        ) if count
+                    ]
+                    if changes:
+                        message += " · " + "，".join(changes)
+                self._export_result.put(message)
 
         if self._export_thread is None:
             self._action_message.set("正在导出 CSV…")
@@ -462,11 +480,13 @@ class DesktopApp:
 
         busy = self._export_thread is not None
         can_impulse = state.recorded >= 2 and not state.recording and not state.record_error
+        can_export = state.recorded > 0 and not state.recording and not busy
         for control, enabled in (
             (self._start_button, live and not state.recording and not busy),
             (self._stop_button, state.recording),
             (self._impulse_button, can_impulse),
-            (self._export_button, state.recorded and not state.recording and not busy),
+            (self._export_button, can_export),
+            (self._thrust_export_button, can_export and state.recorded >= 3 and not state.record_error),
         ):
             control.state(("!disabled",) if enabled else ("disabled",))
         for control, primary in ((self._start_button, not can_impulse), (self._impulse_button, can_impulse)):
@@ -526,7 +546,7 @@ class DesktopApp:
             return
         state = self.acquisition.snapshot()
         if (state.recording or state.unsaved) and not messagebox.askyesno(
-            "还有记录未导出", "退出时会丢弃尚未导出的本次记录。继续吗？", parent=self.root
+            "完整记录未导出", "退出时会丢弃本次完整记录。继续吗？", parent=self.root
         ):
             return
         self.acquisition.close()
