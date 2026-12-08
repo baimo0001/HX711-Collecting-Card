@@ -136,4 +136,4 @@ jobs:
           (cd packages && sha256sum "$arm64" "$mac" "$windows" > SHA256SUMS.txt)
           gh release create "$tag" "packages/$arm64" "packages/$mac" "packages/$windows" packages/SHA256SUMS.txt \
             --target "$GITHUB_SHA" --title "HX711 上位机 $version" \
-            --notes '新增实时推力曲线和一键总冲。Apple Silicon 请下载 macOS-arm64 专用包，Intel Mac 请下载 macOS-universal 通用包，Windows 请下载 Windows-x64 包。使用教程和串口协议见仓库首页。'
+            --notes '新增「导出仿真 CSV」，可将测力记录保存为 RocketFlightSimulater 可直接导入的推力曲线。Apple Silicon 请下载 macOS-arm64 专用包，Intel Mac 请下载 macOS-universal 通用包，Windows 请下载 Windows-x64 包。使用教程和串口协议见仓库首页。'
