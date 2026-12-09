@@ -12,6 +12,8 @@ from tkinter import filedialog, font, messagebox, ttk
 
 from . import theme
 from .acquisition import Acquisition, Connection, Snapshot
+from .calibration import CalibrationProfile
+from .calibration_dialog import CalibrationDialog
 from .kalman import DEFAULT_SETTINGS, KalmanSettings
 from .protocol import BAUD_RATE
 from .streams import DemoStream, SerialStream, available_ports
@@ -66,6 +68,10 @@ class DesktopApp:
         self._impulse_details = tk.StringVar()
         self._baud = tk.StringVar(value=str(BAUD_RATE))
         self._port_name = tk.StringVar()
+        self._calibration_window = None
+        self._active_calibration = None
+        self._calibration_name = ""
+        self._force_source = tk.StringVar(value="力值来源 · 设备")
         self._readings = [tk.StringVar(value="—") for _ in CHANNELS]
         self._channel = tk.IntVar(value=1)
         self._span = tk.StringVar(value="30 秒")
@@ -216,6 +222,11 @@ class DesktopApp:
         self._connect_button.grid(row=5, column=0, pady=(8, 0), sticky="ew")
         self._demo_button = ttk.Button(box, text="模拟数据", command=self.start_demo)
         self._demo_button.grid(row=5, column=1, padx=(5, 0), pady=(8, 0), sticky="ew")
+        self._calibration_button = ttk.Button(box, text="标定向导", command=self._open_calibration)
+        self._calibration_button.grid(row=6, column=0, columnspan=2, pady=(8, 2), sticky="ew")
+        ttk.Label(box, textvariable=self._force_source, style="Muted.TLabel").grid(
+            row=7, column=0, columnspan=2, sticky="w",
+        )
         ttk.Separator(panel).pack(fill="x", pady=15)
 
     def _filter_controls(self, panel):
@@ -333,6 +344,24 @@ class DesktopApp:
 
     def start_demo(self):
         self._open("demo", DemoStream)
+
+    def _open_calibration(self):
+        if self._calibration_window is not None and self._calibration_window.winfo_exists():
+            self._calibration_window.lift()
+        elif not self.acquisition.snapshot().recording:
+            self._calibration_window = CalibrationDialog(
+                self.root, self.acquisition, self._apply_calibration,
+                self._active_calibration, self._calibration_name,
+            )
+
+    def _apply_calibration(self, profile: CalibrationProfile | None, name: str):
+        self.acquisition.set_calibration(profile)
+        if self._active_calibration != profile:
+            self._connection_id = -1
+        self._active_calibration = profile
+        self._calibration_name = name
+        if profile is not None:
+            self._channel.set(THRUST_CHANNEL)
 
     def _show_device_details(self):
         messagebox.showinfo("设备消息", self._device_text.get(), parent=self.root)
@@ -456,6 +485,12 @@ class DesktopApp:
             label = "串口暂无数据"
         self._state_text.set(label)
         self._state_label.configure(style="Live.State.TLabel" if live and not stalled else "State.TLabel")
+        source = "设备"
+        if live and state.source == "demo":
+            source = "模拟源"
+        elif self._active_calibration is not None:
+            source = "上位机标定"
+        self._force_source.set(f"力值来源 · {source}")
         self._connect_button.configure(text="断开" if active else "连接")
         self._connect_button.state(("disabled",) if state.connection is Connection.CLOSING else ("!disabled",))
         for widget in (self._port_box, self._baud_box, self._refresh_button, self._demo_button):
@@ -482,6 +517,7 @@ class DesktopApp:
         can_impulse = state.recorded >= 2 and not state.recording and not state.record_error
         can_export = state.recorded > 0 and not state.recording and not busy
         for control, enabled in (
+            (self._calibration_button, not state.recording),
             (self._start_button, live and not state.recording and not busy),
             (self._stop_button, state.recording),
             (self._impulse_button, can_impulse),

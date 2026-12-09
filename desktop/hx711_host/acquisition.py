@@ -3,8 +3,9 @@
 
 from collections import deque
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
+from decimal import Decimal
 from enum import Enum, auto
 import logging
 from pathlib import Path
@@ -12,12 +13,15 @@ from threading import Event, Lock, Thread
 import time
 from typing import Callable
 
+from .calibration import CalibrationProfile
 from .kalman import KalmanBank, KalmanSettings
 from .protocol import LineFramer, Marker, Notice, Sample, UINT32_MAX
 from .recording import ImpulseResult, Measurement, Recording, ThrustExportResult
 from .streams import ByteStream
 
 _WRAP_WINDOW_MS = 60_000
+CALIBRATION_SAMPLES = 20
+_CALIBRATION_TIMEOUT_SECONDS = 12
 
 
 class DeviceTimeline:
@@ -69,6 +73,23 @@ class Snapshot:
     unsaved: bool
 
 
+@dataclass(slots=True)
+class CalibrationCapture:
+    run: tuple[int, int]
+    deadline: float
+    samples: int = 0
+    total_counts: int = 0
+    error: str = ""
+
+    @property
+    def pending(self) -> bool:
+        return self.samples < CALIBRATION_SAMPLES and not self.error
+
+    @property
+    def average_counts(self) -> Decimal | None:
+        return Decimal(self.total_counts) / self.samples if self.samples == CALIBRATION_SAMPLES else None
+
+
 class Acquisition:
     def __init__(self):
         self._lock = Lock()
@@ -85,6 +106,8 @@ class Acquisition:
         self._stop = Event()
         self._timeline = DeviceTimeline()
         self._filter = None
+        self._calibration: CalibrationProfile | None = None
+        self._capture: CalibrationCapture | None = None
         self._record = None
         self._recording = False
         self._exporting = False
@@ -106,6 +129,48 @@ class Acquisition:
     def set_filter(self, settings: KalmanSettings | None):
         with self._lock:
             self._filter = KalmanBank(settings) if settings is not None else None
+
+    def set_calibration(self, profile: CalibrationProfile | None):
+        with self._lock:
+            if self._recording:
+                raise RuntimeError("请结束记录后再切换力值来源")
+            if self._capture is not None and self._capture.pending:
+                raise RuntimeError("请等待当前标定点采集结束")
+            if self._calibration != profile:
+                self._calibration = profile
+                self._latest = None
+                self._pending.clear()
+                self._reset_filter()
+
+    def start_calibration_capture(self, expected_run: tuple[int, int] | None):
+        with self._lock:
+            if self._recording:
+                raise RuntimeError("请结束记录后再采集标定点")
+            if self._connection is not Connection.LIVE or self._source != "serial" or self._last_received is None:
+                raise RuntimeError("请先连接采集卡并等待去皮计数出现")
+            run = self._connection_id, self._timeline.segment
+            if self._timeline.restart_pending or (expected_run is not None and expected_run != run):
+                raise RuntimeError("设备连接或去皮已变化，请重新采集空载")
+            if self._capture is not None and self._capture.pending:
+                raise RuntimeError("正在采集一个标定点")
+            self._capture = CalibrationCapture(run, time.monotonic() + _CALIBRATION_TIMEOUT_SECONDS)
+
+    def calibration_capture(self) -> CalibrationCapture | None:
+        with self._lock:
+            self._expire_calibration_capture(time.monotonic())
+            return replace(self._capture) if self._capture is not None else None
+
+    def cancel_calibration_capture(self):
+        with self._lock:
+            self._capture = None
+
+    def _abort_calibration_capture(self, error: str):
+        if self._capture is not None and self._capture.pending:
+            self._capture.error = error
+
+    def _expire_calibration_capture(self, now: float):
+        if self._capture is not None and now >= self._capture.deadline:
+            self._abort_calibration_capture("标定采样超时，请检查串口数据后重试")
 
     def connect(self, source: str, opener: Callable[[], ByteStream]):
         with self._lock:
@@ -133,6 +198,7 @@ class Acquisition:
             if self._connection is not Connection.IDLE:
                 self._connection = Connection.CLOSING
                 self._recording = False
+                self._abort_calibration_capture("串口已断开，请重新连接并采集空载")
                 self._stop.set()
 
     def _reset_filter(self):
@@ -163,6 +229,7 @@ class Acquisition:
         finally:
             with self._lock:
                 self._recording = False
+                self._abort_calibration_capture("串口已断开，请重新连接并采集空载")
                 if not self._stop.is_set():
                     self._connection_error = failure
                 self._connection = Connection.IDLE
@@ -174,6 +241,7 @@ class Acquisition:
         if frame is Marker.HEADER:
             self._timeline.restart_pending = True
             self._notice = ""
+            self._abort_calibration_capture("检测到设备重启，请重新采集空载")
             return
         if isinstance(frame, Notice):
             self._notice = frame.text
@@ -185,6 +253,14 @@ class Acquisition:
         delta = self._timeline.advance(sample.elapsed_ms, received)
         if self._timeline.segment != segment_before:
             self._reset_filter()
+            self._abort_calibration_capture("检测到设备重启，请重新采集空载")
+
+        self._expire_calibration_capture(received)
+        if self._capture is not None and self._capture.pending:
+            self._capture.samples += 1
+            self._capture.total_counts += sample.net_counts
+        if self._calibration is not None and self._source == "serial":
+            sample = replace(sample, force_n=self._calibration.force_n(sample.net_counts))
 
         settings = self._filter.settings if self._filter is not None else None
         filtered = self._filter.update(sample, delta) if self._filter is not None else None
@@ -205,6 +281,8 @@ class Acquisition:
                 raise RuntimeError("请先连接串口或启动模拟数据")
             if self._recording or self._exporting:
                 raise RuntimeError("已有记录或导出正在进行")
+            if self._capture is not None and self._capture.pending:
+                raise RuntimeError("请等待当前标定点采集结束")
             previous = self._record
             self._record = Recording()
             if previous is not None:

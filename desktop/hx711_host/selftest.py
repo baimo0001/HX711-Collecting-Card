@@ -7,14 +7,38 @@ from decimal import Decimal
 import json
 from pathlib import Path
 import platform
+from queue import Empty, Queue
 from tempfile import TemporaryDirectory
 import time
 import traceback
 import tkinter as tk
 
-from .acquisition import Connection
+from .acquisition import CALIBRATION_SAMPLES, Connection
 from .app import DesktopApp, filedialog
 from .recording import CSV_COLUMNS
+
+
+class _CountsOnlyWire:
+    def __init__(self):
+        self._queue = Queue()
+        self._milliseconds = 0
+        self._queue.put(b"\n")
+
+    def send(self, net_counts):
+        chunk = []
+        for count in net_counts:
+            self._milliseconds += 10
+            chunk.append(f"{self._milliseconds},{250000 + count},{count},\r\n")
+        self._queue.put("".join(chunk).encode("ascii"))
+
+    def read_chunk(self):
+        try:
+            return self._queue.get(timeout=0.01)
+        except Empty:
+            return b""
+
+    def close(self):
+        pass
 
 
 def run(result_path: Path) -> int:
@@ -25,10 +49,12 @@ def run(result_path: Path) -> int:
         with TemporaryDirectory() as directory:
             csv_path = Path(directory) / "测试记录.csv"
             curve_path = Path(directory) / "仿真曲线.csv"
+            calibration_path = Path(directory) / "传感器标定.json"
+            calibrated_curve_path = Path(directory) / "标定曲线.csv"
             root = tk.Tk()
             app = DesktopApp(root)
             root.geometry("860x630")
-            deadline = time.monotonic() + 12
+            deadline = time.monotonic() + 15
 
             def wait_until(check, next_step):
                 if check():
@@ -151,8 +177,77 @@ def run(result_path: Path) -> int:
                 assert all(left[0] < right[0] for left, right in zip(rows, rows[1:]))
                 assert all(force >= 0 for _, force in rows) and any(force > 0 for _, force in rows)
                 assert "已导出" in app._action_message.get()
-                result.update(ok=True, thrust_csv_rows=len(rows))
-                root.quit()
+                result.update(thrust_csv_rows=len(rows))
+                app.acquisition.disconnect()
+                wait_until(lambda: app.acquisition.snapshot().connection is Connection.IDLE, start_calibration_wire)
+
+            wire = _CountsOnlyWire()
+
+            def start_calibration_wire():
+                app._open("serial", lambda: wire)
+                wire.send([80])
+                wait_until(lambda: app.acquisition.snapshot().latest is not None, open_wizard)
+
+            def open_wizard():
+                assert app._calibration_button.winfo_ismapped()
+                app._calibration_button.invoke()
+                wizard = app._calibration_window
+                wizard._zero_button.invoke()
+                wire.send([9, 11] * (CALIBRATION_SAMPLES // 2))
+                wait_until(lambda: len(wizard._points) == 1, lambda: sample_weight(wizard, 1000, 110, 2))
+
+            def sample_weight(wizard, grams, counts, expected_points):
+                wizard._weight.set(str(grams))
+                wizard._load_point_button.invoke()
+                wire.send([counts - 1, counts + 1] * (CALIBRATION_SAMPLES // 2))
+                next_step = (
+                    (lambda: sample_weight(wizard, 2000, 220, 3)) if expected_points == 2
+                    else (lambda: verify_calibration_profile(wizard))
+                )
+                wait_until(lambda: len(wizard._points) == expected_points, next_step)
+
+            def verify_calibration_profile(wizard):
+                assert [point.average_counts for point in wizard._points] == [10, 110, 220]
+                assert len(wizard._table.get_children()) == 3
+                assert Decimal(wizard._table.item("1", "values")[-1]) != 0
+                expected_fit = wizard._fit
+                original_save, original_open = filedialog.asksaveasfilename, filedialog.askopenfilename
+                try:
+                    filedialog.asksaveasfilename = filedialog.askopenfilename = lambda **_kwargs: str(calibration_path)
+                    wizard._save_button.invoke()
+                    assert calibration_path.is_file() and app._active_calibration == expected_fit
+                    wizard._device_button.invoke()
+                    assert app._active_calibration is None
+                    wizard._load_file_button.invoke()
+                    assert app._active_calibration == expected_fit
+                finally:
+                    filedialog.asksaveasfilename, filedialog.askopenfilename = original_save, original_open
+                wizard._close()
+                assert app._channel.get() == 2
+
+                def start_calibrated_record():
+                    app._start_button.invoke()
+                    wire.send([10, 110, 10])
+                    wait_until(lambda: app.acquisition.snapshot().recorded == 3
+                               and not app._stop_button.instate(("disabled",)), stop_calibrated_record)
+
+                def stop_calibrated_record():
+                    app._stop_button.invoke()
+                    wait_until(lambda: not app._thrust_export_button.instate(("disabled",)),
+                               lambda: export(app._thrust_export_button, calibrated_curve_path, verify_calibrated_curve))
+
+                def verify_calibrated_curve():
+                    with calibrated_curve_path.open(encoding="utf-8-sig", newline="") as stream:
+                        reader = csv.reader(stream)
+                        assert next(reader) == ["time_s", "thrust_n"]
+                        rows = [(Decimal(second), Decimal(force)) for second, force in reader]
+                    assert rows == [(Decimal(0), Decimal(0)),
+                                    (Decimal("0.01"), expected_fit.force_n(110)),
+                                    (Decimal("0.02"), Decimal(0))]
+                    result.update(ok=True, calibration_points=3, calibration_verified=True)
+                    root.quit()
+
+                wait_until(lambda: not app._start_button.instate(("disabled",)), start_calibrated_record)
 
             def callback_error(kind, value, stack):
                 result["error"] = "".join(traceback.format_exception(kind, value, stack))

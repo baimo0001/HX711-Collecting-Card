@@ -10,6 +10,7 @@ import os
 import time
 
 from hx711_host.acquisition import Acquisition, Connection, DeviceTimeline
+from hx711_host.calibration import CalibrationPoint, CalibrationProfile
 from hx711_host.kalman import DEFAULT_SETTINGS, KalmanBank, KalmanSettings
 from hx711_host.protocol import HEADER, UINT32_MAX, LineFramer, Marker, Notice, Sample, parse_line
 from hx711_host.recording import CSV_COLUMNS, Measurement, Recording
@@ -265,6 +266,59 @@ class AcquisitionTests(TestCase):
         self.stream = ControlledStream()
         self.acquisition.connect("serial", lambda: self.stream)
         wait_for(lambda: self.acquisition.snapshot().connection is Connection.LIVE)
+
+    def test_host_calibration_flows_from_serial_averages_to_both_exports(self):
+        acquisition = self.acquisition
+        self.stream.queue.put(b"\n0,800,499,\n")
+        wait_for(lambda: acquisition.snapshot().latest is not None)
+        points = []
+        run = None
+        for mass, count in ((0, 10), (1, 110), (2, 210)):
+            acquisition.start_calibration_capture(run)
+            self.stream.queue.put(b"corrupt\n" + b"".join(
+                f"{mass * 100 + index + 1},{900 + count},{count + (-1)**index},\n".encode()
+                for index in range(20)
+            ))
+            wait_for(lambda: not acquisition.calibration_capture().pending)
+            capture = acquisition.calibration_capture()
+            self.assertEqual(capture.average_counts, count)
+            self.assertEqual(capture.samples, 20)
+            points.append(CalibrationPoint(Decimal(mass), capture.average_counts, capture.samples))
+            run = capture.run
+        acquisition.set_calibration(CalibrationProfile(tuple(points)))
+        self.assertIsNone(acquisition.snapshot().latest)
+        acquisition.start_recording()
+        with self.assertRaises(RuntimeError):
+            acquisition.set_calibration(None)
+        self.stream.queue.put(b"400,910,10,\n500,1010,110,999\n600,910,10,\n")
+        wait_for(lambda: acquisition.snapshot().recorded == 3)
+        acquisition.stop_recording()
+        self.assertEqual(acquisition.total_impulse().newton_seconds, Decimal("0.980665"))
+        with TemporaryDirectory() as directory:
+            raw_path = Path(directory) / "完整.csv"
+            curve_path = raw_path.with_name("仿真.csv")
+            acquisition.export_last(raw_path)
+            acquisition.export_last(curve_path, thrust_curve=True)
+            fields, rows = read_csv(raw_path)
+            self.assertEqual(tuple(fields), CSV_COLUMNS)
+            self.assertEqual([int(row["net_counts"]) for row in rows], [10, 110, 10])
+            self.assertEqual([Decimal(row["force_N"]) for row in rows], [0, Decimal("9.80665"), 0])
+            self.assertEqual(read_csv(curve_path)[0], ["time_s", "thrust_n"])
+            self.assertEqual([Decimal(row["thrust_n"]) for row in read_csv(curve_path)[1]],
+                             [0, Decimal("9.80665"), 0])
+
+    def test_calibration_capture_stops_if_device_reboots(self):
+        acquisition = self.acquisition
+        self.stream.queue.put(b"\n0,0,0,\n")
+        wait_for(lambda: acquisition.snapshot().latest is not None)
+        acquisition.start_calibration_capture(None)
+        first_run = acquisition.calibration_capture().run
+        self.stream.queue.put(f"1,0,0,\n{HEADER}\n0,0,0,\n".encode())
+        wait_for(lambda: not acquisition.calibration_capture().pending)
+        self.assertIn("重启", acquisition.calibration_capture().error)
+        self.assertIsNone(acquisition.calibration_capture().average_counts)
+        with self.assertRaisesRegex(RuntimeError, "重新采集空载"):
+            acquisition.start_calibration_capture(first_run)
 
     def test_record_boundaries_restart_corruption_and_disconnect(self):
         status = self.acquisition.snapshot
