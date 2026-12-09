@@ -161,7 +161,9 @@ def run(result_path: Path) -> int:
                     * (int(right["elapsed_ms"]) - int(left["elapsed_ms"])) / 2000
                     for left, right in zip(rows, rows[1:])
                 )
-                assert app._impulse_value.get() == f"{impulse_from_csv:.6g}"
+                displayed_impulse = Decimal(app._impulse_value.get())
+                expected_impulse = Decimal(f"{impulse_from_csv:.6g}")
+                assert displayed_impulse == expected_impulse, (displayed_impulse, expected_impulse)
                 result.update(csv_rows=len(rows), parameter_tooltips=3, impulse_verified=True)
                 wait_until(
                     lambda: not app._thrust_export_button.instate(("disabled",)),
