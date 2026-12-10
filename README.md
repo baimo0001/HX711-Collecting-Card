@@ -102,7 +102,7 @@
 | 文件 | 用途 |
 | --- | --- |
 | [Collecting_Card.epro](hardware/Collecting_Card.epro) | 可在嘉立创EDA专业版导入的原理图和 PCB 工程 |
-| [硬件 rev 1.0 资料](hardware) | 版本、Gerber/BOM/CPL 导出入口与已知问题 |
+| [硬件 rev 1.0 制造包](hardware/HX711-Hardware-rev1.0.zip) | 四层 Gerber、BOM、贴片坐标、EPRO 和校验值 |
 | [3D 打印保护壳](hardware/enclosure) | SolidWorks 装配和零件、底壳和上盖的 STL、打印与装配说明 |
 | [Collecting_Card_Logger.ino](firmware/Collecting_Card_Logger/Collecting_Card_Logger.ino) | Arduino 固件 |
 | [使用说明](docs/使用说明.md) | 接线、烧录、标定和整板验收 |
@@ -119,7 +119,7 @@
 
 ## 硬件版本
 
-当前发布的硬件版本为 **rev 1.0**。U6 使用 3.3 V 供电的安世 **74LVC125AD,118（C6057）**。工程已核对 U6 焊盘和网络，首次发布记录了 PCB 常规 DRC 通过。SD 写入和 USB、Zigbee 同时接收仍需实板验收。 [硬件版本和已知问题](hardware) · [U6 数据手册](https://assets.nexperia.com/documents/data-sheet/74LVC125A.pdf)
+当前发布的硬件版本为 **rev 1.0**。U6 使用 3.3 V 供电的安世 **74LVC125AD,118（C6057）**。工程已核对 U6 焊盘和网络，PCB 已通过嘉立创EDA的 DRC 检查。SD 写入和 USB、Zigbee 同时接收仍需实板验收。 [硬件版本和已知问题](hardware) · [U6 数据手册](https://assets.nexperia.com/documents/data-sheet/74LVC125A.pdf)
 
 ## 许可证
 

@@ -8,7 +8,16 @@ U6 采用安世 `74LVC125AD,118`（立创编号 `C6057`），电源接 3.3 V，�
 
 ## 制造文件
 
-从 `Collecting_Card.epro` 导出时，在嘉立创EDA专业版打开 `PCB1`。导出 **PCB 制板文件（Gerber）**、**物料清单（BOM）** 和 **坐标文件（CPL）**。Gerber 应包含板框、铜层、阻焊、丝印和钻孔。提交贴片前核对 BOM 中的 U6、坐标中的面别和旋转角。坐标单位选择 mm，底层镜像按贴片厂要求设置。 [嘉立创EDA 制造文件导出](https://prodocs.lceda.cn/cn/quick-start.html) · [坐标字段](https://prodocs.lceda.cn/cn/pcb/export-pick-and-place-file/)
+[下载 HX711 硬件 rev 1.0 发布包](HX711-Hardware-rev1.0.zip)
+
+| 包内文件 | 用途 |
+| --- | --- |
+| `HX711-rev1.0-Gerber.zip` | 四层板的制板文件，含 58.42 × 58.42 mm 板框、铜层、阻焊、丝印和钻孔。 |
+| `HX711-rev1.0-BOM.csv` | 元件清单，共 29 组、49 个器件位号。 |
+| `HX711-rev1.0-CPL.csv` | 49 个器件的贴片坐标、面别、旋转角和 SMD 标记，坐标单位为 mm。 |
+| `Collecting_Card.epro` 和 `SHA256SUMS.txt` | 本次导出所用的原始工程和包内文件校验值。 |
+
+文件由嘉立创EDA专业版 4.1.128 从 `PCB1` 导出。BOM 和 CPL 保留导出工具的 UTF-16、制表符分隔格式。已校验板框和层数，BOM 与 CPL 的位号一致，U6 的料号为 `74LVC125AD,118（C6057）`。专业版对导入后的 PCB 执行严格 DRC，结果通过。提交贴片前，在厂家预览中核对面别、旋转角和贴片范围。 [嘉立创EDA 制造文件导出](https://prodocs.lceda.cn/cn/quick-start.html) · [坐标字段](https://prodocs.lceda.cn/cn/pcb/export-pick-and-place-file/)
 
 ## 已知问题与验证进度
 
