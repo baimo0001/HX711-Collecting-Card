@@ -13,13 +13,13 @@ from threading import Event, Lock, Thread
 import time
 from typing import Callable
 
-from .calibration import CalibrationProfile
+from .calibration import CalibrationProfile, calibration_id
 from .kalman import KalmanBank, KalmanSettings
-from .protocol import LineFramer, Marker, Notice, Sample, UINT32_MAX
+from .protocol import LineFramer, Marker, Notice, Sample, device_delta_ms
 from .recording import ImpulseResult, Measurement, Recording, ThrustExportResult
+from .sampling import SamplingQuality
 from .streams import ByteStream
 
-_WRAP_WINDOW_MS = 60_000
 CALIBRATION_SAMPLES = 20
 _CALIBRATION_TIMEOUT_SECONDS = 12
 
@@ -35,13 +35,12 @@ class DeviceTimeline:
     def advance(self, elapsed_ms: int, received: float) -> int:
         delta = 0
         if self.previous_ms is not None:
-            delta = elapsed_ms - self.previous_ms
-            wraps = self.previous_ms >= UINT32_MAX - _WRAP_WINDOW_MS and elapsed_ms <= _WRAP_WINDOW_MS
-            if self.restart_pending or (delta < 0 and not wraps):
+            step = None if self.restart_pending else device_delta_ms(self.previous_ms, elapsed_ms)
+            if step is None:
                 self.segment += 1
                 delta = max(1, round((received - self.previous_receipt) * 1000))
-            elif delta < 0:
-                delta += UINT32_MAX + 1
+            else:
+                delta = step
         self.restart_pending = False
         self.previous_ms = elapsed_ms
         self.previous_receipt = received
@@ -107,6 +106,7 @@ class Acquisition:
         self._timeline = DeviceTimeline()
         self._filter = None
         self._calibration: CalibrationProfile | None = None
+        self._calibration_name = ""
         self._capture: CalibrationCapture | None = None
         self._record = None
         self._recording = False
@@ -130,12 +130,13 @@ class Acquisition:
         with self._lock:
             self._filter = KalmanBank(settings) if settings is not None else None
 
-    def set_calibration(self, profile: CalibrationProfile | None):
+    def set_calibration(self, profile: CalibrationProfile | None, name: str = ""):
         with self._lock:
             if self._recording:
                 raise RuntimeError("请结束记录后再切换力值来源")
             if self._capture is not None and self._capture.pending:
                 raise RuntimeError("请等待当前标定点采集结束")
+            self._calibration_name = " ".join(name.splitlines()).strip() if profile is not None else ""
             if self._calibration != profile:
                 self._calibration = profile
                 self._latest = None
@@ -237,6 +238,8 @@ class Acquisition:
     def _handle(self, frame):
         if frame is Marker.INVALID:
             self._rejected += 1
+            if self._recording:
+                self._record.note_invalid()
             return
         if frame is Marker.HEADER:
             self._timeline.restart_pending = True
@@ -283,8 +286,14 @@ class Acquisition:
                 raise RuntimeError("已有记录或导出正在进行")
             if self._capture is not None and self._capture.pending:
                 raise RuntimeError("请等待当前标定点采集结束")
+            calibration = None
+            if self._calibration is not None and self._source == "serial":
+                name = self._calibration_name or "未命名档案"
+                if name.startswith(("=", "+", "-", "@")):
+                    name = "'" + name
+                calibration = name, calibration_id(self._calibration)
             previous = self._record
-            self._record = Recording()
+            self._record = Recording(calibration)
             if previous is not None:
                 previous.close()
             self._recording = True
@@ -294,6 +303,12 @@ class Acquisition:
     def stop_recording(self):
         with self._lock:
             self._recording = False
+
+    def recording_quality(self) -> SamplingQuality:
+        with self._lock:
+            if self._record is None or not self._record.count:
+                raise RuntimeError("请先记录采样数据")
+            return self._record.sampling_quality()
 
     def total_impulse(self) -> ImpulseResult:
         with self._lock:

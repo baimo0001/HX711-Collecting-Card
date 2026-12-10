@@ -3,6 +3,7 @@
 
 from dataclasses import dataclass, field
 from decimal import Decimal
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -92,8 +93,8 @@ class CalibrationProfile:
         return self.force_n(point.average_counts) - point.reference_force_n
 
 
-def save_calibration(destination: Path, profile: CalibrationProfile):
-    document = {
+def _profile_document(profile: CalibrationProfile) -> dict:
+    return {
         "version": 1,
         "input": "net_counts",
         "points": [
@@ -105,6 +106,14 @@ def save_calibration(destination: Path, profile: CalibrationProfile):
             for point in profile.points
         ],
     }
+
+
+def calibration_id(profile: CalibrationProfile) -> str:
+    data = json.dumps(_profile_document(profile), sort_keys=True, separators=(",", ":"))
+    return sha256(data.encode("utf-8")).hexdigest()
+
+
+def save_calibration(destination: Path, profile: CalibrationProfile):
     temporary_path = None
     try:
         with NamedTemporaryFile(
@@ -112,7 +121,7 @@ def save_calibration(destination: Path, profile: CalibrationProfile):
             dir=destination.parent, delete=False,
         ) as stream:
             temporary_path = Path(stream.name)
-            json.dump(document, stream, indent=2)
+            json.dump(_profile_document(profile), stream, indent=2)
             stream.write("\n")
             stream.flush()
             os.fsync(stream.fileno())

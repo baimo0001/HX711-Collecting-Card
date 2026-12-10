@@ -37,7 +37,7 @@ python -m hx711_host --smoke-test gui-test.json
 python build_app.py
 ```
 
-打包程序会启动实际构建的应用，验证参数说明、标定档案、实时曲线、记录、总冲和 CSV 导出。运行成功后，ZIP 位于 `dist`。请用 Windows x64 Python 构建 Windows 包，用 python.org 的 macOS universal2 Python 构建原生支持两种 Mac 处理器的应用。GitHub Actions 在 Windows、Apple Silicon 和 Intel Mac 运行自动化检查。USB 实板和驱动仍按 [整板验收步骤](../docs/使用说明.md#整板验收) 操作。
+打包程序会启动实际构建的应用，检查参数说明、标定档案、实时曲线、采样质量、总冲和 CSV 导出。运行成功后，ZIP 位于 `dist`。用 Windows x64 Python 构建 Windows 包，用 python.org 的 macOS universal2 Python 构建 Mac 通用包。GitHub Actions 在 Windows、Apple Silicon 和 Intel Mac 运行自动化检查。 [实板验收步骤](../docs/使用说明.md#整板验收)
 
 在 Apple Silicon Mac 上用原生 Python 运行 `python build_app.py --macos-arch arm64`，可另外生成 `macOS-arm64.zip`。构建会核对可执行文件的架构，并启动打包版确认它以 arm64 运行。
 
@@ -48,6 +48,7 @@ python build_app.py
 - `calibration.py` 从空载及加载平均值拟合力值，并读写 JSON 标定档案。
 - `kalman.py` 对各通道独立做可选滤波。
 - `recording.py` 暂存完整记录，按设备时间计算总冲，并写入导出的 CSV 文件。
+- `sampling.py` 统计设备时间戳，支持复核板载和上位机的完整 CSV。 [采样质量对照](../docs/采样质量.md)
 - `app.py` 和 `widgets.py` 提供界面、实时绘图和参数说明。
 
 上位机源代码的许可证见 [MIT](../LICENSES/MIT.txt)，发布包包含配套运行库的许可证。

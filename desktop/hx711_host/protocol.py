@@ -11,6 +11,7 @@ BAUD_RATE = 115200
 MAX_LINE_BYTES = 128  # Includes an optional CR, excludes LF.
 UINT32_MAX = (1 << 32) - 1
 INT32_MIN, INT32_MAX = -(1 << 31), (1 << 31) - 1
+_WRAP_WINDOW_MS = 60_000
 
 _ROW = re.compile(r"([0-9]+),(-?[0-9]+),(-?[0-9]+),(-?[0-9]+(?:\.[0-9]+)?)?")
 
@@ -34,6 +35,15 @@ class Marker(Enum):
 
 
 Frame = Sample | Notice | Marker
+
+
+def device_delta_ms(previous: int, current: int) -> int | None:
+    """Return the elapsed milliseconds, or None for a non-wrap clock reset."""
+    if current >= previous:
+        return current - previous
+    if previous >= UINT32_MAX - _WRAP_WINDOW_MS and current <= _WRAP_WINDOW_MS:
+        return current + UINT32_MAX + 1 - previous
+    return None
 
 
 def parse_line(raw: bytes) -> Frame | None:

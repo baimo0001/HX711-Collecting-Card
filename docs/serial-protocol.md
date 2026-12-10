@@ -50,5 +50,10 @@ elapsed_ms,raw_counts,net_counts,force_N
 | `source` | `serial` 表示串口，`demo` 表示模拟数据。 |
 | `kalman_raw_counts`、`kalman_net_counts`、`kalman_force_N` | 对应三个通道的估计值。关闭滤波时留空，缺失的力值仍为空。 |
 | `kalman_q`、`kalman_r`、`kalman_p0` | 处理该采样行时使用的滤波参数。关闭滤波时留空。 |
+| `force_source` | `device` 为设备第四列，`host_calibration` 为上位机档案换算，`missing` 为力值空缺，`demo` 为程序内部数据源写入的力值。 |
+| `calibration_profile` | 上位机启用的标定档案名。 |
+| `calibration_id` | 标定档案内容的 SHA-256 指纹。计算输入是档案版本、计数列及各标定点，使用 UTF-8 JSON、排序键和紧凑分隔符。 |
+
+完整记录在原有列之后追加这三个来源字段。仿真 CSV 采用 `time_s,thrust_n`。需要追溯来源时与同次记录的完整 CSV、标定 JSON 一起归档。
 
 滤波使用一维随机游走模型，对三个通道独立计算。Q、R、P₀ 是具有共同相对尺度的方差参数，默认分别为 `0.02`、`1`、`1`。Q 是每 100 ms 的过程方差，按设备采样间隔线性调整，R 为测量方差，P₀ 为首点初始方差。滤波状态在新连接、设备重启或重新应用设置时重置。首个有效样本作为初始估计。

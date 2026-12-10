@@ -163,6 +163,9 @@ class DesktopApp:
         ttk.Label(toolbar, text="HX711 采集卡上位机", style="Title.TLabel").pack(side="left")
         self._state_label = ttk.Label(toolbar, textvariable=self._state_text, style="State.TLabel")
         self._state_label.pack(side="right")
+        self._quality_button = ttk.Button(toolbar, text="采样质量", style="Detail.TButton",
+                                          command=self._show_sampling_quality)
+        self._quality_button.pack(side="right", padx=(10, 0), before=self._state_label)
         self._device_details = ttk.Button(toolbar, text="设备消息", style="Detail.TButton",
                                           command=self._show_device_details)
 
@@ -355,7 +358,7 @@ class DesktopApp:
             )
 
     def _apply_calibration(self, profile: CalibrationProfile | None, name: str):
-        self.acquisition.set_calibration(profile)
+        self.acquisition.set_calibration(profile, name)
         if self._active_calibration != profile:
             self._connection_id = -1
         self._active_calibration = profile
@@ -365,6 +368,14 @@ class DesktopApp:
 
     def _show_device_details(self):
         messagebox.showinfo("设备消息", self._device_text.get(), parent=self.root)
+
+    def _show_sampling_quality(self):
+        try:
+            quality = self.acquisition.recording_quality()
+        except RuntimeError as error:
+            self._action_message.set(str(error))
+        else:
+            messagebox.showinfo("本次记录的采样质量", quality.describe(), parent=self.root)
 
     def _open(self, source, open_stream):
         try:
@@ -517,6 +528,7 @@ class DesktopApp:
         can_impulse = state.recorded >= 2 and not state.recording and not state.record_error
         can_export = state.recorded > 0 and not state.recording and not busy
         for control, enabled in (
+            (self._quality_button, state.recorded > 0),
             (self._calibration_button, not state.recording),
             (self._start_button, live and not state.recording and not busy),
             (self._stop_button, state.recording),

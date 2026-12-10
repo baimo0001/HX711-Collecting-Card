@@ -136,4 +136,4 @@ jobs:
           (cd packages && sha256sum "$arm64" "$mac" "$windows" > SHA256SUMS.txt)
           gh release create "$tag" "packages/$arm64" "packages/$mac" "packages/$windows" packages/SHA256SUMS.txt \
             --target "$GITHUB_SHA" --title "HX711 上位机 $version" \
-            --notes '新增多点标定向导。可采集空载与加载平均值、查看拟合残差、保存和载入 JSON 档案。启用的档案可直接为实时曲线、总冲和仿真 CSV 提供牛顿值。Apple Silicon 请下载 macOS-arm64，Intel Mac 请下载 macOS-universal，Windows 请下载 Windows-x64。使用教程和串口协议见仓库首页。'
+            --notes '完整 CSV 增加力值来源、标定档案名和档案指纹。新增采样质量统计，可查看最大间隔和按标称采样率推算的缺采点。Apple Silicon 请下载 macOS-arm64，Intel Mac 请下载 macOS-universal，Windows 请下载 Windows-x64。使用教程和 SD 对照步骤见仓库首页。'

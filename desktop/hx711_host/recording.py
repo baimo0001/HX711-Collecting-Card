@@ -14,6 +14,7 @@ from tempfile import NamedTemporaryFile, TemporaryFile
 
 from .kalman import KalmanSettings
 from .protocol import HEADER, UINT32_MAX, Sample
+from .sampling import SamplingQuality, SamplingStats
 
 
 CSV_COLUMNS = (
@@ -21,6 +22,7 @@ CSV_COLUMNS = (
     "received_at_utc", "segment", "source",
     "kalman_raw_counts", "kalman_net_counts", "kalman_force_N",
     "kalman_q", "kalman_r", "kalman_p0",
+    "force_source", "calibration_profile", "calibration_id",
 )
 THRUST_CSV_COLUMNS = ("time_s", "thrust_n")
 
@@ -48,7 +50,7 @@ class ThrustExportResult:
 
 
 class Recording:
-    def __init__(self):
+    def __init__(self, calibration: tuple[str, str] | None = None):
         self._file = TemporaryFile(mode="w+b", buffering=0)
         self._line = io.StringIO(newline="")
         self._writer = csv.writer(self._line)
@@ -59,6 +61,8 @@ class Recording:
         self._missing_force = 0
         self._max_interval_ms = 0
         self._twice_impulse_n_ms = Decimal(0)
+        self._calibration = calibration
+        self._sampling = SamplingStats()
         try:
             self._write(codecs.BOM_UTF8)
             self._write(self._encode_row(CSV_COLUMNS))
@@ -75,7 +79,7 @@ class Recording:
         self._line.seek(0)
         self._line.truncate()
         self._writer.writerow(fields)
-        return self._line.getvalue().encode("ascii")
+        return self._line.getvalue().encode("utf-8")
 
     def append(
         self, measurement: Measurement, received: datetime, source: str,
@@ -85,15 +89,29 @@ class Recording:
         force = "" if sample.force_n is None else format(sample.force_n, "f")
         filtered = measurement.filtered or (None, None, None)
         parameters = (settings.q, settings.r, settings.p0) if settings else ("", "", "")
+        if self._calibration is not None:
+            force_source = "host_calibration"
+        elif sample.force_n is None:
+            force_source = "missing"
+        else:
+            force_source = "device" if source == "serial" else source
         self._write(self._encode_row((
             sample.elapsed_ms, sample.raw_counts, sample.net_counts, force,
             received.isoformat(timespec="milliseconds").replace("+00:00", "Z"),
             measurement.segment, source,
             *(format(value, ".12g") if value is not None else "" for value in filtered),
             *parameters,
+            force_source, *(self._calibration or ("", "")),
         )))
         self.count += 1
+        self._sampling.observe(sample.elapsed_ms, measurement.segment)
         self._accumulate_impulse(measurement)
+
+    def note_invalid(self):
+        self._sampling.invalid_rows += 1
+
+    def sampling_quality(self) -> SamplingQuality:
+        return self._sampling.summary()
 
     def _accumulate_impulse(self, measurement: Measurement):
         force_n = measurement.sample.force_n

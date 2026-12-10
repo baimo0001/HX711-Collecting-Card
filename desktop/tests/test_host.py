@@ -135,9 +135,10 @@ class RecordTests(TestCase):
         fields, rows = read_csv(self.target)
         self.assertEqual(tuple(fields), CSV_COLUMNS)
         self.assertEqual(list(rows[0].values()), ["42", "-12", "3", "", "2026-12-02T02:03:04.567Z",
-                                                 "1", "serial", "", "", "", "", "", ""])
+                                                 "1", "serial", "", "", "", "", "", "", "missing", "", ""])
         self.assertEqual(list(rows[1].values()), ["62", "-17", "-2", "-1.200", "2026-12-02T02:03:04.567Z",
-                                                 "2", "serial", "-15", "-1.2", "-1.75", "0.02", "1.0", "1.0"])
+                                                 "2", "serial", "-15", "-1.2", "-1.75", "0.02", "1.0", "1.0",
+                                                 "device", "", ""])
 
     def test_failed_save_keeps_existing_file_and_can_retry(self):
         self.target.write_bytes(b"existing")
@@ -285,15 +286,17 @@ class AcquisitionTests(TestCase):
             self.assertEqual(capture.samples, 20)
             points.append(CalibrationPoint(Decimal(mass), capture.average_counts, capture.samples))
             run = capture.run
-        acquisition.set_calibration(CalibrationProfile(tuple(points)))
+        acquisition.set_calibration(CalibrationProfile(tuple(points)), "称重传感器")
         self.assertIsNone(acquisition.snapshot().latest)
         acquisition.start_recording()
         with self.assertRaises(RuntimeError):
             acquisition.set_calibration(None)
-        self.stream.queue.put(b"400,910,10,\n500,1010,110,999\n600,910,10,\n")
+        self.stream.queue.put(b"400,910,10,\n500,1010,110,999\ninvalid\n600,910,10,\n")
         wait_for(lambda: acquisition.snapshot().recorded == 3)
         acquisition.stop_recording()
         self.assertEqual(acquisition.total_impulse().newton_seconds, Decimal("0.980665"))
+        quality = acquisition.recording_quality()
+        self.assertEqual((quality.samples, quality.max_interval_ms, quality.invalid_rows), (3, 100, 1))
         with TemporaryDirectory() as directory:
             raw_path = Path(directory) / "完整.csv"
             curve_path = raw_path.with_name("仿真.csv")
@@ -303,6 +306,10 @@ class AcquisitionTests(TestCase):
             self.assertEqual(tuple(fields), CSV_COLUMNS)
             self.assertEqual([int(row["net_counts"]) for row in rows], [10, 110, 10])
             self.assertEqual([Decimal(row["force_N"]) for row in rows], [0, Decimal("9.80665"), 0])
+            self.assertTrue(all(row["force_source"] == "host_calibration" for row in rows))
+            self.assertTrue(all(row["calibration_profile"] == "称重传感器" for row in rows))
+            self.assertEqual(len({row["calibration_id"] for row in rows}), 1)
+            self.assertRegex(rows[0]["calibration_id"], r"^[0-9a-f]{64}$")
             self.assertEqual(read_csv(curve_path)[0], ["time_s", "thrust_n"])
             self.assertEqual([Decimal(row["thrust_n"]) for row in read_csv(curve_path)[1]],
                              [0, Decimal("9.80665"), 0])

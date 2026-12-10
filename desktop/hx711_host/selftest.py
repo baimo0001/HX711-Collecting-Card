@@ -14,7 +14,7 @@ import traceback
 import tkinter as tk
 
 from .acquisition import CALIBRATION_SAMPLES, Connection
-from .app import DesktopApp, filedialog
+from .app import DesktopApp, filedialog, messagebox
 from .recording import CSV_COLUMNS
 
 
@@ -130,6 +130,14 @@ def run(result_path: Path) -> int:
                 app._impulse_button.invoke()
                 assert app._impulse_value.get() != "—"
                 assert "最大采样间隔" in app._impulse_details.get()
+                original_showinfo = messagebox.showinfo
+                messages = []
+                try:
+                    messagebox.showinfo = lambda _title, body, **_kwargs: messages.append(body)
+                    app._quality_button.invoke()
+                finally:
+                    messagebox.showinfo = original_showinfo
+                assert len(messages) == 1 and "最大采样间隔" in messages[0] and "推算缺采" in messages[0]
                 export(app._export_button, csv_path, verify)
 
             def export(button, path, next_step):
@@ -149,6 +157,7 @@ def run(result_path: Path) -> int:
                 assert len(rows) == app.acquisition.snapshot().recorded
                 assert not app.acquisition.snapshot().unsaved
                 assert all(row["source"] == "demo" for row in rows)
+                assert all(row["force_source"] == "demo" and not row["calibration_id"] for row in rows)
                 assert all(row["force_N"] for row in rows)
                 assert rows[0]["kalman_force_N"] == ""
                 assert rows[-1]["kalman_q"] == "0.02"
