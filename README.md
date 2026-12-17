@@ -53,7 +53,7 @@
 
 完整 CSV 的前四列是设备启动后的毫秒数、原始计数、去皮计数和未滤波的力值。启用上位机档案时，`force_N` 使用换算后的牛顿值。末尾的 `force_source`、`calibration_profile` 和 `calibration_id` 分别记录力值来源、档案名和档案指纹。电脑接收时间、设备运行段和滤波结果另列保存。 [CSV 字段说明](docs/serial-protocol.md#上位机导出的-csv)
 
-「导出仿真 CSV」生成带 BOM 的 UTF-8 文件，包含 `time_s`（秒）和 `thrust_n`（牛顿）。追溯数据时，把同次记录的完整 CSV 和标定 JSON 一并保存。 [RocketFlightSimulater 的 CSV 说明](https://github.com/baimo0001/RocketFlightSimulater/blob/main/docs/USAGE.md#发动机曲线)
+「导出仿真 CSV」生成带 BOM 的 UTF-8 文件，包含 `time_s`（秒）和 `thrust_n`（牛顿）。追溯数据时，把同次记录的完整 CSV 和标定 JSON 一并保存。 [RocketFlightSimulator 的 CSV 说明](https://github.com/baimo0001/RocketFlightSimulator/blob/main/docs/USAGE.md#发动机曲线)
 
 仿真文件采用未滤波的标定力值。同一毫秒保留最后一条，负值按零导出。若实测首点或末点为正，只在该点外侧 1 ms 增补一个零点，正值采样及其间隔照常保留。导出后界面会提示处理行数。缺少标定力值、跨设备重启、有效时间点不足三个或没有正推力的记录会提示原因。需要保留原始计数和完整记录时，另存一份「导出为 CSV」。
 
